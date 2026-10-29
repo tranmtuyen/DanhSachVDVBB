@@ -44,22 +44,24 @@ class Player(models.Model):
 
     @property
     def hang(self):
+        # Bảng quy đổi điểm -> Hạng (cập nhật 2026-10-29): Chuyên >=2300, A 2100-2299, B 1900-2099,
+        # C 1700-1899, D 1500-1699, E 1300-1499, F 1100-1299, G 900-1099, H <900.
         r = self.rating
-        if r >= 2201:
+        if r >= 2300:
             return "Chuyên"
-        if r >= 2001:
+        if r >= 2100:
             return "A"
-        if r >= 1801:
+        if r >= 1900:
             return "B"
-        if r >= 1601:
+        if r >= 1700:
             return "C"
-        if r >= 1401:
+        if r >= 1500:
             return "D"
-        if r >= 1201:
+        if r >= 1300:
             return "E"
-        if r >= 1001:
+        if r >= 1100:
             return "F"
-        if r >= 801:
+        if r >= 900:
             return "G"
         return "H"
 

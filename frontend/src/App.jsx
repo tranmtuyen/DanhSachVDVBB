@@ -1354,15 +1354,15 @@ function Leaderboard({ players, matches, history, onSelect }) {
 
 /* ---------- Players ---------- */
 const RANK_LEGEND = [
-  { hang: "Chuyên", range: "> 2200" },
-  { hang: "A", range: "2001 – 2200" },
-  { hang: "B", range: "1801 – 2000" },
-  { hang: "C", range: "1601 – 1800" },
-  { hang: "D", range: "1401 – 1600" },
-  { hang: "E", range: "1201 – 1400" },
-  { hang: "F", range: "1001 – 1200" },
-  { hang: "G", range: "801 – 1000" },
-  { hang: "H", range: "< 800" },
+  { hang: "Chuyên", range: "≥ 2300" },
+  { hang: "A", range: "2100 – 2299" },
+  { hang: "B", range: "1900 – 2099" },
+  { hang: "C", range: "1700 – 1899" },
+  { hang: "D", range: "1500 – 1699" },
+  { hang: "E", range: "1300 – 1499" },
+  { hang: "F", range: "1100 – 1299" },
+  { hang: "G", range: "900 – 1099" },
+  { hang: "H", range: "< 900" },
 ];
 
 function RankLegend() {
