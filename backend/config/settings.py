@@ -164,6 +164,10 @@ CORS_ALLOWED_ORIGINS = _cors_env or [
     'http://localhost:5173',
     'http://127.0.0.1:5173',
 ]
+# Cho phép JS phía frontend đọc được header này (dùng để đặt tên file khi tải Biên bản thi đấu
+# PDF/DOCX — xem GroupViewSet.print_record) — mặc định trình duyệt CHẶN đọc header này trên response
+# cross-origin trừ khi được "expose" tường minh ở đây.
+CORS_EXPOSE_HEADERS = ['Content-Disposition']
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [

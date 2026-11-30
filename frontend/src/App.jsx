@@ -304,6 +304,25 @@ async function apiPostNoContent(path, body) {
   }
 }
 
+// Tải file nhị phân (PDF/DOCX) có kèm header xác thực — không dùng được <a href> trực tiếp vì cần
+// gửi token qua header. Đọc tên file từ Content-Disposition nếu có, lưu bằng 1 thẻ <a> tạm ẩn.
+async function apiDownload(path) {
+  const res = await fetch(`${API}${path}`, { headers: authHeaders() });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(errMessage(err, `Tải file thất bại (${res.status})`));
+  }
+  const blob = await res.blob();
+  const disposition = res.headers.get("Content-Disposition") || "";
+  const match = disposition.match(/filename="?([^"]+)"?/);
+  const filename = match ? match[1] : "bien-ban-thi-dau";
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
 function photoUrl(p) {
   if (!p || !p.photo) return null;
   return p.photo.startsWith("http") ? p.photo : `${API_ORIGIN}${p.photo}`;
@@ -779,6 +798,12 @@ export default function App() {
     await apiPostNoContent(`/tournaments/${tournamentId}/undo_draw/`);
     await refreshAll();
   }
+  // In biên bản thi đấu 1 bảng — tải file PDF/DOCX trực tiếp, không cần refreshAll (không đổi dữ liệu).
+  async function printGroupRecord(groupId, { fmt, startTime, intervalMinutes }) {
+    const params = new URLSearchParams({ fmt, interval_minutes: String(intervalMinutes) });
+    if (startTime) params.set("start_time", startTime);
+    await apiDownload(`/groups/${groupId}/print_record/?${params.toString()}`);
+  }
   async function editTournament(tid, { name, type, date, dateTo }) {
     // Trạng thái giải đấu luôn TỰ TÍNH từ Từ ngày/Đến ngày (xem Tournament.computed_status ở
     // backend) — không còn nút đóng giải thủ công nữa; Quản trị viên chỉnh ngày diễn ra ở đây thì
@@ -1214,6 +1239,7 @@ export default function App() {
               onFetchWaitlist={fetchWaitlist} onAddWaitlistEntry={addWaitlistEntry}
               onUpdateWaitlistEntry={updateWaitlistEntry} onDeleteWaitlistEntry={deleteWaitlistEntry}
               canDrawGroups={role === "admin"} onDrawGroups={drawGroups} onUndoDraw={undoDraw} onRefreshData={refreshAll}
+              onPrintGroupRecord={printGroupRecord}
             />
           )}
 
@@ -2530,7 +2556,7 @@ function TournamentsTab({
   onAddGroup, onUpdateGroup, onDeleteGroup, onGenerateBracket, onDeleteBracket, onRenameKnockoutRound,
   onSetSlotBye, onSetSlotMatch, onClearSlot,
   onSetTournamentRegistration, onFetchWaitlist, onAddWaitlistEntry, onUpdateWaitlistEntry, onDeleteWaitlistEntry,
-  canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData,
+  canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onPrintGroupRecord,
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -2632,6 +2658,7 @@ function TournamentsTab({
               onFetchWaitlist={onFetchWaitlist} onAddWaitlistEntry={onAddWaitlistEntry}
               onUpdateWaitlistEntry={onUpdateWaitlistEntry} onDeleteWaitlistEntry={onDeleteWaitlistEntry}
               canDrawGroups={canDrawGroups} onDrawGroups={onDrawGroups} onUndoDraw={onUndoDraw} onRefreshData={onRefreshData}
+              onPrintGroupRecord={onPrintGroupRecord}
             />
           ))}
         </div>
@@ -3157,11 +3184,12 @@ function BracketMatchCard({ match: m, players }) {
 /* ---------- Tab "Bảng đấu" ---------- */
 function GroupsPanel({
   tournament, data, canManageGroups, canEnterMatch, canEditMatches, onAddGroup, onUpdateGroup, onDeleteGroup, onAddMatch, onEditMatch, onDeleteMatch,
-  canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onFetchWaitlist,
+  canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onFetchWaitlist, onPrintGroupRecord, canPrintRecord,
 }) {
   const [err, setErr] = useState("");
   const [showDraw, setShowDraw] = useState(false);
   const [undoing, setUndoing] = useState(false);
+  const [showPrint, setShowPrint] = useState(false);
   const groups = (data.groups || []).filter((g) => g.tournament === tournament.id);
   const tMatches = data.matches.filter((m) => m.tournament === tournament.id);
   const unassigned = tMatches.filter((m) => !m.stage);
@@ -3228,8 +3256,21 @@ function GroupsPanel({
         </div>
       )}
 
-      {canEnterMatch && groups.length > 0 && (
-        <TournamentMatchForm tournament={tournament} players={data.players} groups={groups} kind="group" onAddMatch={onAddMatch} handicapRules={data.handicapRules} />
+      {groups.length > 0 && (canEnterMatch || canPrintRecord) && (
+        <div className="flex items-start gap-2" style={{ flexWrap: "wrap" }}>
+          {canEnterMatch && (
+            <TournamentMatchForm tournament={tournament} players={data.players} groups={groups} kind="group" onAddMatch={onAddMatch} handicapRules={data.handicapRules} />
+          )}
+          {canPrintRecord && (
+            <button type="button" style={btnGhost} onClick={() => setShowPrint(true)}>🖨️ In biên bản thi đấu</button>
+          )}
+        </div>
+      )}
+
+      {showPrint && (
+        <PrintMatchRecordModal
+          groups={groups} onPrintGroupRecord={onPrintGroupRecord} onClose={() => setShowPrint(false)}
+        />
       )}
 
       {unassigned.length > 0 && (
@@ -3490,6 +3531,70 @@ function DrawGroupsModal({ tournament, groups, players, onFetchWaitlist, onDrawG
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+/* ---------- Popup "In biên bản thi đấu": chọn 1 bảng + giờ bắt đầu/khoảng cách trận + định dạng,
+   rồi tải file PDF/DOCX về máy (xem apiDownload + printGroupRecord). Giờ đấu CHỈ dùng để hiển thị
+   trên bản in — không lưu vào CSDL. ---------- */
+function PrintMatchRecordModal({ groups, onPrintGroupRecord, onClose }) {
+  const [groupId, setGroupId] = useState(groups[0] ? String(groups[0].id) : "");
+  const [startTime, setStartTime] = useState("08:00");
+  const [intervalMinutes, setIntervalMinutes] = useState(30);
+  const [fmt, setFmt] = useState("pdf");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(e) {
+    e.preventDefault();
+    if (!groupId) { setError("Hãy chọn bảng cần in."); return; }
+    setError(""); setBusy(true);
+    try {
+      await onPrintGroupRecord(Number(groupId), { fmt, startTime, intervalMinutes: Number(intervalMinutes) || 0 });
+    } catch (err) {
+      setError(err.message || "Có lỗi khi in biên bản.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(16,22,43,0.6)", zIndex: 80, overflowY: "auto", padding: "3vh 10px" }}>
+      <form onSubmit={submit} style={{ background: C.bg, borderRadius: 16, maxWidth: 440, margin: "0 auto", padding: "18px 16px 22px" }} className="flex flex-col gap-4">
+        <div className="flex items-start justify-between gap-3">
+          <div style={{ fontSize: 18, fontWeight: 800, fontFamily: FONT_DISPLAY }}>🖨️ In biên bản thi đấu</div>
+          <button type="button" onClick={onClose} aria-label="Đóng" style={{ ...btnGhost, padding: "6px 14px", flexShrink: 0 }}>✕ Đóng</button>
+        </div>
+
+        <Field label="Bảng cần in">
+          <select style={inputStyle} value={groupId} onChange={(e) => setGroupId(e.target.value)}>
+            {groups.map((g) => <option key={g.id} value={g.id}>Bảng {g.name}</option>)}
+          </select>
+        </Field>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Giờ bắt đầu trận đầu tiên">
+            <input type="time" style={inputStyle} value={startTime} onChange={(e) => setStartTime(e.target.value)} />
+          </Field>
+          <Field label="Cách nhau (phút/trận)">
+            <input type="number" min={0} style={inputStyle} value={intervalMinutes} onChange={(e) => setIntervalMinutes(e.target.value)} />
+          </Field>
+        </div>
+        <div style={{ fontSize: 12, color: C.muted, marginTop: -8 }}>
+          Giờ đấu từng trận chỉ hiển thị trên bản in, không lưu lại vào hệ thống.
+        </div>
+
+        <Field label="Định dạng file">
+          <div className="flex gap-2">
+            <button type="button" onClick={() => setFmt("pdf")} style={{ ...(fmt === "pdf" ? btnPrimary : btnGhost), padding: "8px 16px", fontSize: 13.5 }}>PDF</button>
+            <button type="button" onClick={() => setFmt("docx")} style={{ ...(fmt === "docx" ? btnPrimary : btnGhost), padding: "8px 16px", fontSize: 13.5 }}>Word (.docx)</button>
+          </div>
+        </Field>
+
+        {error && <div style={{ color: C.bad, fontSize: 13 }}>{error}</div>}
+        <div><button type="submit" style={btnPrimary} disabled={busy}>{busy ? "Đang tạo file…" : "Xuất file"}</button></div>
+      </form>
     </div>
   );
 }
@@ -4668,7 +4773,8 @@ function TournamentManageModal({ tournament: t, data, perms, handlers, onClose }
             onAddMatch={handlers.onAddMatch} onEditMatch={handlers.onEditMatch} onDeleteMatch={handlers.onDeleteMatch}
             canDrawGroups={perms.canDrawGroups && isOpen}
             onDrawGroups={handlers.onDrawGroups} onUndoDraw={handlers.onUndoDraw} onRefreshData={handlers.onRefreshData}
-            onFetchWaitlist={handlers.onFetchWaitlist}
+            onFetchWaitlist={handlers.onFetchWaitlist} onPrintGroupRecord={handlers.onPrintGroupRecord}
+            canPrintRecord={perms.canEnterResults}
           />
         )}
         {tab === "knockout" && (
@@ -4692,7 +4798,7 @@ function TournamentCard({
   onAddGroup, onUpdateGroup, onDeleteGroup, onGenerateBracket, onDeleteBracket, onRenameKnockoutRound,
   onSetSlotBye, onSetSlotMatch, onClearSlot,
   onSetTournamentRegistration, onFetchWaitlist, onAddWaitlistEntry, onUpdateWaitlistEntry, onDeleteWaitlistEntry,
-  canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData,
+  canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onPrintGroupRecord,
 }) {
   const [showManage, setShowManage] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
@@ -4770,7 +4876,7 @@ function TournamentCard({
           handlers={{
             onAddGroup, onUpdateGroup, onDeleteGroup, onAddMatch, onEditMatch, onDeleteMatch, onAddResult, onEditResult, onDeleteResult,
             onGenerateBracket, onDeleteBracket, onRenameKnockoutRound, onSetSlotBye, onSetSlotMatch, onClearSlot,
-            onDrawGroups, onUndoDraw, onRefreshData, onFetchWaitlist,
+            onDrawGroups, onUndoDraw, onRefreshData, onFetchWaitlist, onPrintGroupRecord,
           }}
         />
       )}

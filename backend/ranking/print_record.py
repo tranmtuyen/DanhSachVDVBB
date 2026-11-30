@@ -1,0 +1,376 @@
+# -*- coding: utf-8 -*-
+"""Sinh "Biên bản thi đấu" (PDF/DOCX) cho 1 bảng đấu vòng tròn — xem GroupViewSet.print_record.
+
+Thiết kế theo đúng mẫu biên bản giấy CLB đang dùng (xem trao đổi với người dùng):
+  - Bảng 1 (STT/Tên VĐV/Điểm): xếp hạt giống theo Điểm (rating) hiện tại, giảm dần — đồng điểm xếp
+    theo tên A→Z. Thứ tự này = "số báo danh" (seed) dùng xuyên suốt biên bản.
+  - Bảng 2 (bảng chéo): ô [hàng i, cột j] hiển thị tỷ số ván của i khi đã có trận hoàn thành giữa
+    i và j (từ góc nhìn của i) — còn lại để trống (ghi tay trong lúc thi đấu). Thắng/Thua/Tỷ số/Hạng
+    tính tạm theo kết quả đã có (có thể chưa đầy đủ nếu giải chưa đấu xong).
+  - Bảng 3 (lịch thi đấu): sinh theo thuật toán vòng tròn chuẩn (circle method) từ danh sách hạt
+    giống — ĐỘC LẬP với các trận đã có trong CSDL (biên bản thường in RA TRƯỚC khi nhập trận). Giờ
+    đấu tự tính từ "Giờ bắt đầu" + "Cách nhau bao nhiêu phút" (chỉ hiển thị trên bản in, không lưu).
+    Điểm chấp tra theo đúng bảng Quy tắc điểm chấp (HandicapRule) đang cấu hình, CHỈ áp dụng khi
+    giải là "Có chấp điểm"; 2 VĐV bằng điểm tuyệt đối hiển thị "-" (không chấp). Cột "Ván 1..5" LUÔN
+    để trống (hệ thống không lưu điểm từng ván) — chỉ cột "Kết quả" được điền sẵn nếu trận đó đã có
+    kết quả hoàn thành (chế độ đơn) trong CSDL, khớp đúng 2 VĐV của cặp đấu.
+"""
+import io
+import os
+
+from .models import HandicapRule, Match
+
+FONT_DIR = os.path.join(os.path.dirname(__file__), "fonts")
+FONT_REGULAR_PATH = os.path.join(FONT_DIR, "DejaVuSans.ttf")
+FONT_BOLD_PATH = os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf")
+
+WEEKDAY_VN = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
+
+
+def vn_date_text(d):
+    if not d:
+        return ""
+    return f"({WEEKDAY_VN[d.weekday()]} ngày {d.day} tháng {d.month} năm {d.year})"
+
+
+def round_robin_pairs(n):
+    """Sinh lịch vòng tròn chuẩn (circle method) cho n "hạt giống" đánh số 1..n (n lẻ sẽ tự thêm 1
+    "nghỉ" ảo rồi bỏ qua các cặp dính "nghỉ"). Trả về list (a, b) với a < b, đúng thứ tự thi đấu
+    (vòng 1 trước, vòng 2 sau...) — khớp với mẫu biên bản giấy đang dùng."""
+    seeds = list(range(1, n + 1))
+    if n % 2 == 1:
+        seeds.append(None)
+    m = len(seeds)
+    arr = seeds[:]
+    order = []
+    for _ in range(m - 1):
+        for i in range(m // 2):
+            a, b = arr[i], arr[m - 1 - i]
+            if a is not None and b is not None:
+                order.append((a, b) if a < b else (b, a))
+        arr = [arr[0], arr[-1]] + arr[1:-1]
+    return order
+
+
+def handicap_text_for(rules, diff):
+    if diff == 0:
+        return "-"
+    for r in rules:
+        if diff >= r.min_diff and (r.max_diff is None or diff <= r.max_diff):
+            return r.handicap_text or "-"
+    return ""
+
+
+def build_record_context(group, *, start_time_str=None, interval_minutes=30):
+    """Lắp dữ liệu cho biên bản 1 bảng đấu. Ném ValueError nếu bảng chưa đủ điều kiện (<2 VĐV)."""
+    tournament = group.tournament
+    members = list(group.players.all())
+    if len(members) < 2:
+        raise ValueError("Bảng cần có ít nhất 2 VĐV để in biên bản thi đấu.")
+    members.sort(key=lambda p: (-p.rating, p.name))
+    seed_of = {p.id: i + 1 for i, p in enumerate(members)}
+    by_seed = {i + 1: p for i, p in enumerate(members)}
+    rating_of = {p.id: p.rating for p in members}
+
+    is_co_chap = tournament.type == "co_chap"
+    rules = list(HandicapRule.objects.all()) if is_co_chap else []
+
+    # Các trận "đơn" đã hoàn thành trong bảng này, tra theo cặp VĐV (không quan tâm ai là A/B).
+    completed = Match.objects.filter(
+        group=group, mode="don", status=Match.COMPLETED, player_a2__isnull=True, player_b2__isnull=True,
+    )
+    match_by_pair = {}
+    for m in completed:
+        key = frozenset((m.player_a_id, m.player_b_id))
+        if key not in match_by_pair:  # Match.Meta.ordering đã ưu tiên trận mới nhất trước
+            match_by_pair[key] = m
+
+    def result_from(pid_row, pid_col):
+        m = match_by_pair.get(frozenset((pid_row, pid_col)))
+        if not m:
+            return ""
+        if m.player_a_id == pid_row:
+            return f"{m.sets_a}-{m.sets_b}"
+        return f"{m.sets_b}-{m.sets_a}"
+
+    # Bảng chéo + thống kê Thắng/Thua/Tỷ số/Hạng (tạm tính theo kết quả đã có).
+    cross_rows = []
+    stats = {p.id: {"w": 0, "l": 0, "sw": 0, "sl": 0} for p in members}
+    for m in match_by_pair.values():
+        a_won = m.sets_a > m.sets_b
+        if m.player_a_id in stats:
+            s = stats[m.player_a_id]
+            s["w" if a_won else "l"] += 1
+            s["sw"] += m.sets_a; s["sl"] += m.sets_b
+        if m.player_b_id in stats:
+            s = stats[m.player_b_id]
+            s["w" if not a_won else "l"] += 1
+            s["sw"] += m.sets_b; s["sl"] += m.sets_a
+    any_result = len(match_by_pair) > 0
+    ranked_ids = sorted(
+        (p.id for p in members),
+        key=lambda pid: (-stats[pid]["w"], -(stats[pid]["sw"] - stats[pid]["sl"]), -rating_of[pid]),
+    ) if any_result else []
+    rank_of = {pid: i + 1 for i, pid in enumerate(ranked_ids)}
+
+    for p in members:
+        cells = []
+        for q in members:
+            cells.append("" if p.id == q.id else result_from(p.id, q.id))
+        s = stats[p.id]
+        cross_rows.append({
+            "seed": seed_of[p.id], "name": p.name, "cells": cells,
+            "w": s["w"] if any_result else "", "l": s["l"] if any_result else "",
+            "diff": (f"{s['sw']}-{s['sl']}" if any_result else ""),
+            "rank": rank_of.get(p.id, "") if any_result else "",
+        })
+
+    start_minutes = None
+    if start_time_str:
+        try:
+            hh, mm = start_time_str.split(":")
+            start_minutes = int(hh) * 60 + int(mm)
+        except (ValueError, AttributeError):
+            start_minutes = None
+
+    schedule = []
+    for idx, (sa, sb) in enumerate(round_robin_pairs(len(members))):
+        pa, pb = by_seed[sa], by_seed[sb]
+        diff = abs(pa.rating - pb.rating)
+        time_text = ""
+        if start_minutes is not None:
+            t = start_minutes + idx * (interval_minutes or 0)
+            time_text = f"{(t // 60) % 24:02d}:{t % 60:02d}"
+        schedule.append({
+            "no": idx + 1, "label": f"{sa}-{sb}", "time": time_text,
+            "name_a": pa.name, "rating_a": pa.rating, "name_b": pb.name, "rating_b": pb.rating,
+            "handicap": (handicap_text_for(rules, diff) if is_co_chap else ""),
+            "result": result_from(pa.id, pb.id),
+        })
+
+    return {
+        "tournament_name": tournament.name,
+        "tournament_date_text": vn_date_text(tournament.date),
+        "group_name": group.name,
+        "is_co_chap": is_co_chap,
+        "members": [{"seed": seed_of[p.id], "name": p.name, "rating": p.rating} for p in members],
+        "cross_rows": cross_rows,
+        "schedule": schedule,
+        "handicap_rules": [
+            {
+                "range_text": (f"{r.min_diff}-{r.max_diff}" if r.max_diff is not None else f">={r.min_diff}"),
+                "handicap_text": r.handicap_text or "Không chấp",
+            }
+            for r in rules
+        ],
+    }
+
+
+# ---------------------------------------------------------------- PDF (reportlab) ----------------------------------------------------------------
+def render_pdf(ctx):
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+
+    if "TTF-DejaVu" not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont("TTF-DejaVu", FONT_REGULAR_PATH))
+        pdfmetrics.registerFont(TTFont("TTF-DejaVu-Bold", FONT_BOLD_PATH))
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf, pagesize=landscape(A4),
+        topMargin=12 * mm, bottomMargin=12 * mm, leftMargin=12 * mm, rightMargin=12 * mm,
+    )
+    title_style = ParagraphStyle("title", fontName="TTF-DejaVu-Bold", fontSize=14, alignment=1, leading=18)
+    sub_style = ParagraphStyle("sub", fontName="TTF-DejaVu", fontSize=11, alignment=1, leading=14)
+    h2_style = ParagraphStyle("h2", fontName="TTF-DejaVu-Bold", fontSize=12, leading=15)
+    small_style = ParagraphStyle("small", fontName="TTF-DejaVu", fontSize=9, leading=12)
+
+    story = [
+        Paragraph(ctx["tournament_name"].upper(), title_style),
+        Paragraph(ctx["tournament_date_text"], sub_style),
+        Spacer(1, 6),
+        Paragraph(f"BẢNG {ctx['group_name']}", h2_style),
+        Spacer(1, 8),
+    ]
+
+    base_cell = ParagraphStyle("cell", fontName="TTF-DejaVu", fontSize=9, leading=11)
+    head_cell = ParagraphStyle("head", fontName="TTF-DejaVu-Bold", fontSize=9, leading=11, alignment=1)
+
+    def P(text, style=base_cell):
+        return Paragraph(str(text) if text != "" else "&nbsp;", style)
+
+    # ---- Bảng 1 + Bảng 2 cạnh nhau ----
+    t1_data = [["STT", "Tên VĐV", "Điểm"]] + [[P(m["seed"]), P(m["name"]), P(m["rating"])] for m in ctx["members"]]
+    t1 = Table(t1_data, colWidths=[16 * mm, 55 * mm, 18 * mm])
+
+    n = len(ctx["members"])
+    t2_header = ["STT", "Tên VĐV"] + [str(i + 1) for i in range(n)] + ["Thắng", "Thua", "Tỷ số", "Hạng"]
+    t2_data = [t2_header]
+    for row in ctx["cross_rows"]:
+        line = [P(row["seed"]), P(row["name"])]
+        for i, cell in enumerate(row["cells"]):
+            line.append(P("█" if i == row["seed"] - 1 else cell))
+        line += [P(row["w"]), P(row["l"]), P(row["diff"]), P(row["rank"])]
+        t2_data.append(line)
+    t2_colwidths = [11 * mm, 42 * mm] + [10 * mm] * n + [13 * mm, 13 * mm, 15 * mm, 12 * mm]
+    t2 = Table(t2_data, colWidths=t2_colwidths)
+
+    grid_style = [
+        ("FONTNAME", (0, 0), (-1, -1), "TTF-DejaVu"),
+        ("FONTNAME", (0, 0), (-1, 0), "TTF-DejaVu-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("GRID", (0, 0), (-1, -1), 0.6, colors.black),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+    ]
+    t1.setStyle(TableStyle(grid_style + [("ALIGN", (1, 1), (1, -1), "LEFT")]))
+    diag_style = list(grid_style) + [("ALIGN", (2, 1), (1, -1), "LEFT")]
+    for i in range(n):
+        diag_style.append(("BACKGROUND", (2 + i, 1 + i), (2 + i, 1 + i), colors.black))
+    t2.setStyle(TableStyle(diag_style))
+
+    side_by_side = Table([[t1, t2]], colWidths=[91 * mm, None])
+    side_by_side.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (1, 0), (1, 0), 10)]))
+    story += [side_by_side, Spacer(1, 10)]
+
+    # ---- Bảng 3: lịch thi đấu ----
+    sched_header = ["STT\nTrận đấu", "Giờ\nđấu", "Tên VĐV", "Tên VĐV", "Điểm\nchấp", "Ván 1", "Ván 2", "Ván 3", "Ván 4", "Ván 5", "Kết quả"]
+    sched_data = [sched_header]
+    for s in ctx["schedule"]:
+        sched_data.append([
+            P(s["label"]), P(s["time"]),
+            P(f"{s['name_a']} ({s['rating_a']})"), P(f"{s['name_b']} ({s['rating_b']})"),
+            P(s["handicap"] or ("-" if ctx["is_co_chap"] else "")),
+            P(""), P(""), P(""), P(""), P(""), P(s["result"]),
+        ])
+    sched_colwidths = [16 * mm, 14 * mm, 55 * mm, 55 * mm, 14 * mm] + [14 * mm] * 5 + [16 * mm]
+    t3 = Table(sched_data, colWidths=sched_colwidths, repeatRows=1)
+    t3.setStyle(TableStyle(grid_style + [("ALIGN", (2, 1), (3, -1), "LEFT")]))
+    story += [t3, Spacer(1, 10)]
+
+    if ctx["is_co_chap"] and ctx["handicap_rules"]:
+        story.append(Paragraph("Chấp điểm:", ParagraphStyle("b", fontName="TTF-DejaVu-Bold", fontSize=9)))
+        legend = "    ".join(f"{r['range_text']} = {r['handicap_text']}" for r in ctx["handicap_rules"])
+        story.append(Paragraph(legend, small_style))
+
+    doc.build(story)
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------------- DOCX (python-docx) ----------------------------------------------------------------
+def render_docx(ctx):
+    from docx import Document
+    from docx.enum.section import WD_ORIENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Pt, Mm
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+
+    def shade_cell(cell, color_hex):
+        tcPr = cell._tc.get_or_add_tcPr()
+        shd = OxmlElement("w:shd")
+        shd.set(qn("w:val"), "clear")
+        shd.set(qn("w:fill"), color_hex)
+        tcPr.append(shd)
+
+    def set_cell_text(cell, text, bold=False, align_center=True):
+        cell.text = ""
+        p = cell.paragraphs[0]
+        if align_center:
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = p.add_run("" if text is None else str(text))
+        run.font.size = Pt(9)
+        run.font.bold = bold
+        run.font.name = "Times New Roman"
+
+    doc = Document()
+    section = doc.sections[0]
+    section.orientation = WD_ORIENT.LANDSCAPE
+    section.page_width, section.page_height = section.page_height, section.page_width
+    for attr in ("top_margin", "bottom_margin", "left_margin", "right_margin"):
+        setattr(section, attr, Mm(12))
+
+    h = doc.add_paragraph()
+    h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r = h.add_run(ctx["tournament_name"].upper())
+    r.bold = True; r.font.size = Pt(15); r.font.name = "Times New Roman"
+
+    sub = doc.add_paragraph()
+    sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r = sub.add_run(ctx["tournament_date_text"])
+    r.font.size = Pt(12); r.font.name = "Times New Roman"
+
+    gtitle = doc.add_paragraph()
+    r = gtitle.add_run(f"BẢNG {ctx['group_name']}")
+    r.bold = True; r.font.size = Pt(13); r.font.name = "Times New Roman"
+    doc.add_paragraph()
+
+    # Bảng 1
+    t1 = doc.add_table(rows=1, cols=3)
+    t1.style = "Table Grid"
+    for i, h_ in enumerate(["STT", "Tên VĐV", "Điểm"]):
+        set_cell_text(t1.rows[0].cells[i], h_, bold=True)
+    for m in ctx["members"]:
+        row = t1.add_row().cells
+        set_cell_text(row[0], m["seed"]); set_cell_text(row[1], m["name"], align_center=False); set_cell_text(row[2], m["rating"])
+
+    doc.add_paragraph()
+
+    # Bảng 2 (bảng chéo)
+    n = len(ctx["members"])
+    cols = 2 + n + 4
+    t2 = doc.add_table(rows=1, cols=cols)
+    t2.style = "Table Grid"
+    headers = ["STT", "Tên VĐV"] + [str(i + 1) for i in range(n)] + ["Thắng", "Thua", "Tỷ số", "Hạng"]
+    for i, h_ in enumerate(headers):
+        set_cell_text(t2.rows[0].cells[i], h_, bold=True)
+    for row in ctx["cross_rows"]:
+        cells = t2.add_row().cells
+        set_cell_text(cells[0], row["seed"]); set_cell_text(cells[1], row["name"], align_center=False)
+        for i, val in enumerate(row["cells"]):
+            c = cells[2 + i]
+            if i == row["seed"] - 1:
+                shade_cell(c, "000000")
+                set_cell_text(c, "")
+            else:
+                set_cell_text(c, val)
+        set_cell_text(cells[2 + n], row["w"]); set_cell_text(cells[3 + n], row["l"])
+        set_cell_text(cells[4 + n], row["diff"]); set_cell_text(cells[5 + n], row["rank"])
+
+    doc.add_paragraph()
+
+    # Bảng 3: lịch thi đấu
+    t3_headers = ["STT\nTrận đấu", "Giờ đấu", "Tên VĐV", "Tên VĐV", "Điểm chấp", "Ván 1", "Ván 2", "Ván 3", "Ván 4", "Ván 5", "Kết quả"]
+    t3 = doc.add_table(rows=1, cols=len(t3_headers))
+    t3.style = "Table Grid"
+    for i, h_ in enumerate(t3_headers):
+        set_cell_text(t3.rows[0].cells[i], h_, bold=True)
+    for s in ctx["schedule"]:
+        cells = t3.add_row().cells
+        set_cell_text(cells[0], s["label"]); set_cell_text(cells[1], s["time"])
+        set_cell_text(cells[2], f"{s['name_a']} ({s['rating_a']})", align_center=False)
+        set_cell_text(cells[3], f"{s['name_b']} ({s['rating_b']})", align_center=False)
+        set_cell_text(cells[4], s["handicap"] or ("-" if ctx["is_co_chap"] else ""))
+        for i in range(5):
+            set_cell_text(cells[5 + i], "")
+        set_cell_text(cells[10], s["result"])
+
+    if ctx["is_co_chap"] and ctx["handicap_rules"]:
+        doc.add_paragraph()
+        p = doc.add_paragraph()
+        r = p.add_run("Chấp điểm:")
+        r.bold = True; r.font.size = Pt(10); r.font.name = "Times New Roman"
+        legend = "    ".join(f"{rr['range_text']} = {rr['handicap_text']}" for rr in ctx["handicap_rules"])
+        p2 = doc.add_paragraph()
+        r2 = p2.add_run(legend)
+        r2.font.size = Pt(9.5); r2.font.name = "Times New Roman"
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()

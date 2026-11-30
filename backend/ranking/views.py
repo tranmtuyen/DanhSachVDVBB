@@ -10,6 +10,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError
 from django.db.models import Count
+from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import permissions, viewsets
 from rest_framework.authtoken.models import Token
@@ -17,7 +18,7 @@ from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from . import services
+from . import print_record, services
 from .models import (
     HandicapRule, KnockoutSlot, LoginAttempt, Match, MatchMedia, Player, PointHistory, RankingConfig, SiteVisit,
     Tournament, TournamentGroup, TournamentResult, TournamentWaitlist,
@@ -670,6 +671,37 @@ class GroupViewSet(viewsets.ModelViewSet):
     def destroy(self, request, *args, **kwargs):
         services.delete_group(self.get_object())
         return Response(status=204)
+
+    @action(detail=True, methods=["get"])
+    def print_record(self, request, pk=None):
+        """Xuất "Biên bản thi đấu" (PDF/DOCX) cho 1 bảng — xem ranking/print_record.py. GET nên
+        permission lớp trên (IsAdminOrManager) đã tự cho phép AI CŨNG XEM ĐƯỢC (safe method)."""
+        group = self.get_object()
+        fmt = (request.query_params.get("fmt") or "pdf").lower()
+        if fmt not in ("pdf", "docx"):
+            raise ValidationError("Định dạng không hợp lệ (chỉ hỗ trợ pdf hoặc docx).")
+        start_time = request.query_params.get("start_time") or None
+        try:
+            interval_minutes = int(request.query_params.get("interval_minutes") or 30)
+        except (TypeError, ValueError):
+            raise ValidationError("Khoảng cách giữa các trận không hợp lệ.")
+        try:
+            ctx = print_record.build_record_context(group, start_time_str=start_time, interval_minutes=interval_minutes)
+        except ValueError as e:
+            raise ValidationError(str(e))
+
+        filename = f"BienBan_Bang{group.name}"
+        if fmt == "pdf":
+            content = print_record.render_pdf(ctx)
+            content_type = "application/pdf"
+            filename += ".pdf"
+        else:
+            content = print_record.render_docx(ctx)
+            content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            filename += ".docx"
+        resp = HttpResponse(content, content_type=content_type)
+        resp["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return resp
 
 
 class PointHistoryViewSet(viewsets.ReadOnlyModelViewSet):
