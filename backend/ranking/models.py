@@ -167,6 +167,12 @@ class TournamentWaitlist(models.Model):
     player = models.ForeignKey(Player, verbose_name="VĐV", on_delete=models.CASCADE, related_name="waitlist_entries")
     source = models.CharField("Hình thức", max_length=10, choices=SOURCE_CHOICES, default=ADMIN)
     status = models.CharField("Trạng thái", max_length=10, choices=STATUS_CHOICES, default=CHO)
+    # Hạt giống khi Bốc thăm chia bảng (xem services.draw_groups) — gắn THEO TỪNG GIẢI (không phải
+    # thuộc tính cố định của VĐV, vì 1 VĐV có thể là hạt giống ở giải này nhưng không phải ở giải
+    # khác). 1 = nhóm hạt giống ưu tiên cao nhất, 2 = nhóm kế tiếp... Để trống (None) = không hạt
+    # giống. Admin có thể gán cho MỌI entry (kể cả "VĐV tự đăng ký") — không liên quan tới quyền
+    # sửa tên VĐV của entry.
+    seed_group = models.PositiveSmallIntegerField("Hạt giống (nhóm)", null=True, blank=True)
     created_at = models.DateTimeField("Ngày đăng ký", auto_now_add=True)
 
     class Meta:

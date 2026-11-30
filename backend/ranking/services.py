@@ -7,12 +7,16 @@ Tách riêng khỏi views/admin để dễ kiểm thử độc lập (unit test)
 """
 import json
 import os
+import random
 import re
 import urllib.parse
 import urllib.request
 
 from django.utils import timezone
-from .models import HandicapRule, KnockoutSlot, Match, MatchMedia, PointHistory, Tournament, TournamentResult
+from .models import (
+    HandicapRule, KnockoutSlot, Match, MatchMedia, PointHistory, Tournament, TournamentGroup, TournamentResult,
+    TournamentWaitlist,
+)
 
 
 def verify_recaptcha(token, remote_ip=None):
@@ -676,3 +680,154 @@ def update_handicap_rule(rule, *, min_diff, max_diff, handicap_text):
 
 def delete_handicap_rule(rule):
     rule.delete()
+
+
+# ================= Bốc thăm chia bảng (chỉ Quản trị viên — xem views.TournamentViewSet) =================
+
+def draw_groups(tournament, *, max_per_group=None, use_seeds=True, teams=None):
+    """Bốc thăm chia bảng NGẪU NHIÊN cho các VĐV "Đã xác nhận" trong Danh sách chờ của giải, rải vào
+    TẤT CẢ các Bảng đấu đã tạo sẵn (Admin phải tạo bảng trước — không tự tạo bảng ở đây).
+
+    Ràng buộc áp dụng TRƯỚC, nhưng việc chọn CỤ THỂ bảng nào cho từng VĐV vẫn random thật sự trong
+    phạm vi các bảng còn hợp lệ (yêu cầu #6 — ngẫu nhiên sau khi đã áp ràng buộc):
+    - Hạt giống (`TournamentWaitlist.seed_group`): VĐV CÙNG 1 nhóm hạt giống không được chung bảng
+      với nhau. Xử lý ưu tiên nhóm 1 trước, nhóm 2 sau... (nhóm KHÁC NHAU được phép chung bảng).
+    - `teams`: list các nhóm VĐV "chung đội" (vd [[id1,id2],[id5,id6,id7]]) — VĐV CÙNG 1 nhóm trong
+      đây không được chung bảng với nhau. Không lưu lại — chỉ dùng 1 lần ngay trong lần bốc này.
+    - `max_per_group`: giới hạn số VĐV tối đa/bảng (None = không giới hạn). Nếu số VĐV không chia
+      hết, các bảng sẽ lệch nhau tối đa 1 người (thuật toán luôn ưu tiên rải vào bảng đang ít người
+      nhất trong số các bảng còn hợp lệ).
+
+    Tiền điều kiện: TẤT CẢ bảng đấu của giải phải đang RỖNG — tránh trộn VĐV xếp thủ công từ trước
+    với VĐV do bốc thăm (gây khó xác định phạm vi khi cần "Xóa bốc thăm" sau này).
+
+    Trả về list [{"player_id":, "group_id":}, …] THEO ĐÚNG THỨ TỰ nên phát hiệu ứng "live" ở FE (thứ
+    tự này chính là thứ tự thuật toán xếp: hạt giống nhóm 1 → nhóm 2 → … → VĐV còn lại, mỗi nhóm đã
+    được xáo ngẫu nhiên trước khi rải)."""
+    groups = list(TournamentGroup.objects.filter(tournament=tournament).order_by("name"))
+    if len(groups) < 2:
+        raise ValueError("Giải đấu cần có ít nhất 2 Bảng đấu (đã tạo sẵn) trước khi bốc thăm.")
+    if any(g.players.exists() for g in groups):
+        raise ValueError(
+            "Các bảng đấu hiện đã có VĐV — hãy dùng \"Xóa bốc thăm\" (hoặc tự xóa thủ công) trước khi bốc lại."
+        )
+
+    entries = list(
+        TournamentWaitlist.objects.filter(tournament=tournament, status=TournamentWaitlist.XAC_NHAN)
+        .select_related("player")
+    )
+    if not entries:
+        raise ValueError("Danh sách chờ chưa có VĐV nào ở trạng thái \"Đã xác nhận\".")
+
+    n_groups = len(groups)
+    n_players = len(entries)
+    if max_per_group is not None and n_players > max_per_group * n_groups:
+        raise ValueError(
+            f"Có {n_players} VĐV nhưng giới hạn tối đa {max_per_group}/bảng × {n_groups} bảng chỉ "
+            f"chứa được tối đa {max_per_group * n_groups} VĐV — hãy tăng giới hạn hoặc thêm bảng."
+        )
+
+    valid_ids = {e.player_id for e in entries}
+    seed_tiers = {}
+    unseeded_ids = []
+    for e in entries:
+        if use_seeds and e.seed_group:
+            seed_tiers.setdefault(e.seed_group, []).append(e.player_id)
+        else:
+            unseeded_ids.append(e.player_id)
+
+    for tier, pids in seed_tiers.items():
+        if len(pids) > n_groups:
+            raise ValueError(
+                f"Hạt giống nhóm {tier} có {len(pids)} VĐV nhưng chỉ có {n_groups} bảng — không thể "
+                f"đảm bảo không trùng bảng cho nhóm này. Hãy giảm hạt giống nhóm {tier} hoặc thêm bảng."
+            )
+
+    # teams: bỏ id không hợp lệ (không nằm trong danh sách chờ "Đã xác nhận"), bỏ trùng, bỏ nhóm <2 người.
+    cleaned_teams = []
+    for team in (teams or []):
+        ids = [pid for pid in dict.fromkeys(team) if pid in valid_ids]
+        if len(ids) >= 2:
+            cleaned_teams.append(ids)
+    for i, team in enumerate(cleaned_teams):
+        if len(team) > n_groups:
+            raise ValueError(
+                f"Một nhóm \"chung đội\" có {len(team)} VĐV nhưng chỉ có {n_groups} bảng — không thể "
+                f"tách hết ra bảng khác nhau. Hãy thêm bảng hoặc giảm bớt VĐV trong nhóm này."
+            )
+    team_of = {}
+    for i, team in enumerate(cleaned_teams):
+        for pid in team:
+            team_of[pid] = i
+
+    def run_attempt():
+        counts = {g.id: 0 for g in groups}
+        used_seeds = {g.id: set() for g in groups}
+        used_teams = {g.id: set() for g in groups}
+        order = []
+
+        def place(pid, seed_tier):
+            team_idx = team_of.get(pid)
+            candidates = [
+                g for g in groups
+                if counts[g.id] < (max_per_group if max_per_group is not None else n_players)
+                and (seed_tier is None or seed_tier not in used_seeds[g.id])
+                and (team_idx is None or team_idx not in used_teams[g.id])
+            ]
+            if not candidates:
+                return False
+            min_count = min(counts[g.id] for g in candidates)
+            pool = [g for g in candidates if counts[g.id] == min_count]
+            g = random.choice(pool)
+            counts[g.id] += 1
+            if seed_tier is not None:
+                used_seeds[g.id].add(seed_tier)
+            if team_idx is not None:
+                used_teams[g.id].add(team_idx)
+            order.append((pid, g.id))
+            return True
+
+        for tier in sorted(seed_tiers.keys()):
+            pids = seed_tiers[tier][:]
+            random.shuffle(pids)
+            for pid in pids:
+                if not place(pid, tier):
+                    return None
+        rest = unseeded_ids[:]
+        random.shuffle(rest)
+        rest.sort(key=lambda pid: 0 if pid in team_of else 1)  # VĐV "chung đội" rải trước cho dễ xếp
+        for pid in rest:
+            if not place(pid, None):
+                return None
+        return order
+
+    order = None
+    for _ in range(200):
+        order = run_attempt()
+        if order is not None:
+            break
+    if order is None:
+        raise ValueError(
+            "Không tìm được cách chia bảng thỏa mãn các ràng buộc hạt giống/chung đội/giới hạn hiện "
+            "tại — hãy thử nới lỏng bớt (tăng số bảng, tăng giới hạn tối đa/bảng, hoặc giảm ràng buộc)."
+        )
+
+    for pid, gid in order:
+        TournamentGroup.objects.get(id=gid).players.add(pid)
+
+    return [{"player_id": pid, "group_id": gid} for pid, gid in order]
+
+
+def undo_draw(tournament):
+    """Xóa kết quả bốc thăm: xóa sạch VĐV khỏi TẤT CẢ bảng đấu của giải (KHÔNG xóa chính các bảng),
+    quay về trạng thái "bảng rỗng" ban đầu. Chặn hoàn toàn nếu giải đã có bất kỳ trận vòng bảng nào
+    được nhập (Match.group không rỗng) — để tránh trận đấu "mồ côi" không khớp với danh sách VĐV của
+    bảng (cùng tinh thần nguyên tắc bảo toàn dữ liệu áp dụng cho mọi thao tác xóa/sửa trong hệ
+    thống)."""
+    if Match.objects.filter(tournament=tournament, group__isnull=False).exists():
+        raise ValueError(
+            "Giải đấu này đã có trận đấu được nhập trong bảng — không thể xóa bốc thăm. Hãy xóa các "
+            "trận đó (hoặc xóa cả bảng) trước nếu muốn bốc thăm lại."
+        )
+    for g in TournamentGroup.objects.filter(tournament=tournament):
+        g.players.clear()

@@ -263,9 +263,10 @@ class TournamentViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAdminOrManager]
 
     def get_permissions(self):
-        # Xóa giải đấu / xóa sơ đồ đấu / đổi tên vòng đấu: chỉ Quản trị viên (thao tác hoàn tác điểm
-        # hàng loạt hoặc có thể ảnh hưởng dữ liệu đã nhập). Tạo sơ đồ: Admin/Quản lý giải (như tạo giải).
-        if self.action in ("destroy", "delete_bracket", "rename_knockout_round"):
+        # Xóa giải đấu / xóa sơ đồ đấu / đổi tên vòng đấu / bốc thăm chia bảng / xóa bốc thăm: chỉ
+        # Quản trị viên (thao tác hoàn tác điểm hàng loạt, có thể ảnh hưởng dữ liệu đã nhập, hoặc —
+        # với bốc thăm — theo đúng yêu cầu "chỉ quyền Quản trị"). Tạo sơ đồ: Admin/Quản lý giải.
+        if self.action in ("destroy", "delete_bracket", "rename_knockout_round", "draw_groups", "undo_draw"):
             return [IsAdminOnly()]
         return [IsAdminOrManager()]
 
@@ -310,6 +311,44 @@ class TournamentViewSet(viewsets.ModelViewSet):
             raise ValidationError(str(e))
         slots = KnockoutSlot.objects.filter(tournament=tournament).order_by("round_no", "slot_index")
         return Response(KnockoutSlotSerializer(slots, many=True).data)
+
+    @action(detail=True, methods=["post"])
+    def draw_groups(self, request, pk=None):
+        """Bốc thăm chia bảng (chỉ Quản trị viên — xem get_permissions bên trên)."""
+        tournament = self.get_object()
+        max_per_group = request.data.get("max_per_group")
+        if max_per_group in (None, "", False):
+            max_per_group = None
+        else:
+            try:
+                max_per_group = int(max_per_group)
+                if max_per_group < 1:
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise ValidationError("Giới hạn tối đa/bảng không hợp lệ.")
+        use_seeds = bool(request.data.get("use_seeds", True))
+        teams_raw = request.data.get("teams") or []
+        if not isinstance(teams_raw, list):
+            raise ValidationError("Danh sách \"chung đội\" không hợp lệ.")
+        try:
+            teams = [[int(pid) for pid in team] for team in teams_raw]
+        except (TypeError, ValueError):
+            raise ValidationError("Danh sách \"chung đội\" không hợp lệ.")
+        try:
+            order = services.draw_groups(tournament, max_per_group=max_per_group, use_seeds=use_seeds, teams=teams)
+        except ValueError as e:
+            raise ValidationError(str(e))
+        return Response({"order": order}, status=201)
+
+    @action(detail=True, methods=["post"])
+    def undo_draw(self, request, pk=None):
+        """Xóa kết quả bốc thăm chia bảng (chỉ Quản trị viên)."""
+        tournament = self.get_object()
+        try:
+            services.undo_draw(tournament)
+        except ValueError as e:
+            raise ValidationError(str(e))
+        return Response(status=204)
 
 
 class MatchViewSet(viewsets.ModelViewSet):
@@ -681,7 +720,9 @@ class TournamentWaitlistViewSet(viewsets.ModelViewSet):
         tournament = serializer.validated_data.get("tournament")
         if not tournament or tournament.registration_status != Tournament.MO_DANG_KY:
             raise ValidationError("Giải đấu này hiện không mở đăng ký.")
-        serializer.save(player=player, source=TournamentWaitlist.SELF, status=TournamentWaitlist.CHO)
+        # seed_group (hạt giống) chỉ do Admin/Quản lý gán sau (qua PATCH) — VĐV tự đăng ký không
+        # được tự gửi lên để tự nhận mình là hạt giống.
+        serializer.save(player=player, source=TournamentWaitlist.SELF, status=TournamentWaitlist.CHO, seed_group=None)
 
     def perform_update(self, serializer):
         # Entry "VĐV tự đăng ký" (source=self) không cho đổi sang VĐV khác — chỉ được sửa trạng thái

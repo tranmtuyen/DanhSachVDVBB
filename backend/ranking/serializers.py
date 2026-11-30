@@ -373,7 +373,7 @@ class TournamentWaitlistSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = TournamentWaitlist
-        fields = ["id", "tournament", "player", "player_name", "source", "status", "created_at"]
+        fields = ["id", "tournament", "player", "player_name", "source", "status", "seed_group", "created_at"]
         read_only_fields = ["source", "created_at"]
 
     def get_unique_together_validators(self):

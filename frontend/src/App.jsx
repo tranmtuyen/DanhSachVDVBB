@@ -768,6 +768,17 @@ export default function App() {
     await apiDelete(`/groups/${groupId}/`);
     await refreshAll();
   }
+  // Bốc thăm chia bảng: KHÔNG gọi refreshAll() ngay — việc rải VĐV vào bảng đã xảy ra xong ở server
+  // trong chính lần gọi này rồi, nhưng DrawGroupsModal cần tự phát hiệu ứng "live" trước bằng đúng
+  // `order` trả về; đợi hiệu ứng xong modal mới tự gọi onRefreshData (= refreshAll) để đồng bộ lại,
+  // tránh các bảng đằng sau modal "nhảy" đầy người ngay lập tức trước khi hiệu ứng kịp chạy.
+  async function drawGroups(tournamentId, payload) {
+    return apiPostJSON(`/tournaments/${tournamentId}/draw_groups/`, payload);
+  }
+  async function undoDraw(tournamentId) {
+    await apiPostNoContent(`/tournaments/${tournamentId}/undo_draw/`);
+    await refreshAll();
+  }
   async function editTournament(tid, { name, type, date, dateTo }) {
     // Trạng thái giải đấu luôn TỰ TÍNH từ Từ ngày/Đến ngày (xem Tournament.computed_status ở
     // backend) — không còn nút đóng giải thủ công nữa; Quản trị viên chỉnh ngày diễn ra ở đây thì
@@ -1202,6 +1213,7 @@ export default function App() {
               onSetTournamentRegistration={setTournamentRegistration}
               onFetchWaitlist={fetchWaitlist} onAddWaitlistEntry={addWaitlistEntry}
               onUpdateWaitlistEntry={updateWaitlistEntry} onDeleteWaitlistEntry={deleteWaitlistEntry}
+              canDrawGroups={role === "admin"} onDrawGroups={drawGroups} onUndoDraw={undoDraw} onRefreshData={refreshAll}
             />
           )}
 
@@ -2518,6 +2530,7 @@ function TournamentsTab({
   onAddGroup, onUpdateGroup, onDeleteGroup, onGenerateBracket, onDeleteBracket, onRenameKnockoutRound,
   onSetSlotBye, onSetSlotMatch, onClearSlot,
   onSetTournamentRegistration, onFetchWaitlist, onAddWaitlistEntry, onUpdateWaitlistEntry, onDeleteWaitlistEntry,
+  canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData,
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -2618,6 +2631,7 @@ function TournamentsTab({
               onSetTournamentRegistration={onSetTournamentRegistration}
               onFetchWaitlist={onFetchWaitlist} onAddWaitlistEntry={onAddWaitlistEntry}
               onUpdateWaitlistEntry={onUpdateWaitlistEntry} onDeleteWaitlistEntry={onDeleteWaitlistEntry}
+              canDrawGroups={canDrawGroups} onDrawGroups={onDrawGroups} onUndoDraw={onUndoDraw} onRefreshData={onRefreshData}
             />
           ))}
         </div>
@@ -3141,11 +3155,17 @@ function BracketMatchCard({ match: m, players }) {
 }
 
 /* ---------- Tab "Bảng đấu" ---------- */
-function GroupsPanel({ tournament, data, canManageGroups, canEnterMatch, canEditMatches, onAddGroup, onUpdateGroup, onDeleteGroup, onAddMatch, onEditMatch, onDeleteMatch }) {
+function GroupsPanel({
+  tournament, data, canManageGroups, canEnterMatch, canEditMatches, onAddGroup, onUpdateGroup, onDeleteGroup, onAddMatch, onEditMatch, onDeleteMatch,
+  canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onFetchWaitlist,
+}) {
   const [err, setErr] = useState("");
+  const [showDraw, setShowDraw] = useState(false);
+  const [undoing, setUndoing] = useState(false);
   const groups = (data.groups || []).filter((g) => g.tournament === tournament.id);
   const tMatches = data.matches.filter((m) => m.tournament === tournament.id);
   const unassigned = tMatches.filter((m) => !m.stage);
+  const hasDrawnPlayers = groups.some((g) => (g.players || []).length > 0);
 
   async function createGroup() {
     setErr("");
@@ -3156,13 +3176,43 @@ function GroupsPanel({ tournament, data, canManageGroups, canEnterMatch, canEdit
     catch (e) { setErr(e.message); }
   }
 
+  async function undoDraw() {
+    if (!window.confirm("Xóa kết quả bốc thăm và đưa tất cả VĐV về lại danh sách chờ (chưa bốc thăm)?")) return;
+    setErr(""); setUndoing(true);
+    try { await onUndoDraw(tournament.id); }
+    catch (e) { alert(e.message || "Có lỗi khi xóa bốc thăm."); }
+    finally { setUndoing(false); }
+  }
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between" style={{ flexWrap: "wrap", gap: 8 }}>
         <div style={{ fontWeight: 700, fontSize: 15 }}>Bảng đấu ({groups.length})</div>
-        {canManageGroups && <button type="button" style={btnPrimary} onClick={createGroup}>+ Thêm bảng</button>}
+        <div className="flex gap-2" style={{ flexWrap: "wrap" }}>
+          {canManageGroups && <button type="button" style={btnPrimary} onClick={createGroup}>+ Thêm bảng</button>}
+          {canDrawGroups && groups.length >= 2 && (
+            <button type="button" style={btnGhost} onClick={() => setShowDraw(true)}>🎲 Bốc thăm chia bảng</button>
+          )}
+          {canDrawGroups && hasDrawnPlayers && (
+            <button
+              type="button" disabled={undoing}
+              style={{ ...btnGhost, color: C.bad, borderColor: C.bad + "55" }}
+              onClick={undoDraw}
+            >
+              {undoing ? "Đang xóa…" : "🗑️ Xóa bốc thăm"}
+            </button>
+          )}
+        </div>
       </div>
       {err && <div style={{ color: C.bad, fontSize: 13 }}>{err}</div>}
+
+      {showDraw && (
+        <DrawGroupsModal
+          tournament={tournament} groups={groups} players={data.players}
+          onFetchWaitlist={onFetchWaitlist} onDrawGroups={onDrawGroups} onRefreshData={onRefreshData}
+          onClose={() => setShowDraw(false)}
+        />
+      )}
 
       {groups.length === 0 ? (
         <EmptyState text={canManageGroups ? "Chưa có bảng đấu nào — bấm “+ Thêm bảng” để tạo Bảng A, B, C…" : "Giải đấu này chưa có bảng đấu."} />
@@ -3192,6 +3242,254 @@ function GroupsPanel({ tournament, data, canManageGroups, canEnterMatch, canEdit
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+const DRAW_SPEEDS = [
+  { id: "slow", label: "Chậm", ms: 1400 },
+  { id: "normal", label: "Vừa", ms: 800 },
+  { id: "fast", label: "Nhanh", ms: 350 },
+];
+
+/* ---------- Popup "Bốc thăm chia bảng" (chỉ Admin) ----------
+   Bước 1 "config": chọn giới hạn tối đa/bảng, bật/tắt áp dụng hạt giống, xếp các nhóm "chung đội"
+   tạm thời (không lưu DB — chỉ gửi kèm trong 1 lần gọi API này). Submit xong server đã bốc thăm và
+   LƯU kết quả thật sự rồi — "order" trả về chỉ để phát lại hiệu ứng, không gọi thêm API nào nữa.
+   Bước 2 "reveal": phát hiệu ứng tuần tự client-side, có Tạm dừng/Tốc độ/Bỏ qua. Cố tình CHƯA gọi
+   onRefreshData() cho tới khi hiệu ứng xong (hoặc bấm Bỏ qua) để UI phía sau không "lộ" kết quả sớm. */
+function DrawGroupsModal({ tournament, groups, players, onFetchWaitlist, onDrawGroups, onRefreshData, onClose }) {
+  const [step, setStep] = useState("config"); // "config" | "reveal" | "done"
+  const [entries, setEntries] = useState(null);
+  const [loadErr, setLoadErr] = useState("");
+  const [maxPerGroup, setMaxPerGroup] = useState("");
+  const [useSeeds, setUseSeeds] = useState(true);
+  const [teams, setTeams] = useState([]); // [[playerId, ...], ...]
+  const [submitErr, setSubmitErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [order, setOrder] = useState(null); // [{player_id, group_id}, ...] — trả về sau khi submit
+  const [revealIdx, setRevealIdx] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const [speed, setSpeed] = useState("normal");
+
+  useEffect(() => {
+    (async () => {
+      try { setEntries(await onFetchWaitlist(tournament.id)); }
+      catch (e) { setLoadErr(e.message || "Không tải được danh sách chờ."); }
+    })();
+  }, [tournament.id]);
+
+  const confirmed = useMemo(
+    () => (entries || []).filter((e) => e.status === "xac_nhan"),
+    [entries]
+  );
+  const hasSeeds = confirmed.some((e) => e.seed_group);
+  const nameOf = (pid) => {
+    const p = players.find((pp) => pp.id === pid);
+    return p ? `${p.name}${p.nickname ? ` (${p.nickname})` : ""}` : `VĐV #${pid}`;
+  };
+  const assignedTeamIds = new Set(teams.flat());
+
+  function addTeam() { setTeams((ts) => [...ts, []]); }
+  function removeTeam(ti) { setTeams((ts) => ts.filter((_, i) => i !== ti)); }
+  function addTeamMember(ti, idStr) {
+    if (!idStr) return;
+    setTeams((ts) => ts.map((t, i) => (i === ti ? [...t, Number(idStr)] : t)));
+  }
+  function removeTeamMember(ti, pid) {
+    setTeams((ts) => ts.map((t, i) => (i === ti ? t.filter((x) => x !== pid) : t)));
+  }
+
+  async function submit() {
+    setSubmitErr(""); setBusy(true);
+    try {
+      const payload = {
+        max_per_group: maxPerGroup ? Number(maxPerGroup) : null,
+        use_seeds: useSeeds,
+        teams: teams.filter((t) => t.length >= 2),
+      };
+      const res = await onDrawGroups(tournament.id, payload);
+      setOrder(res.order || []);
+      setRevealIdx(0);
+      setPaused(false);
+      setStep("reveal");
+    } catch (e) {
+      setSubmitErr(e.message || "Có lỗi khi bốc thăm.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Hiệu ứng live: mỗi tick đưa thêm 1 VĐV vào bảng, dừng khi hết order hoặc đang Tạm dừng.
+  useEffect(() => {
+    if (step !== "reveal" || paused || !order) return;
+    if (revealIdx >= order.length) return;
+    const ms = DRAW_SPEEDS.find((s) => s.id === speed)?.ms || 800;
+    const timer = setTimeout(() => setRevealIdx((i) => i + 1), ms);
+    return () => clearTimeout(timer);
+  }, [step, paused, order, revealIdx, speed]);
+
+  async function finishReveal() {
+    setRevealIdx(order.length);
+    await onRefreshData();
+    setStep("done");
+  }
+  function skipReveal() {
+    setRevealIdx(order.length);
+    finishReveal();
+  }
+  useEffect(() => {
+    if (step === "reveal" && order && revealIdx >= order.length) finishReveal();
+  }, [step, order, revealIdx]);
+
+  const groupById = Object.fromEntries(groups.map((g) => [g.id, g]));
+  const revealedByGroup = useMemo(() => {
+    const m = Object.fromEntries(groups.map((g) => [g.id, []]));
+    if (order) {
+      for (let i = 0; i < Math.min(revealIdx, order.length); i++) {
+        const { player_id, group_id } = order[i];
+        if (m[group_id]) m[group_id].push(player_id);
+      }
+    }
+    return m;
+  }, [order, revealIdx, groups]);
+
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(16,22,43,0.6)", zIndex: 80, overflowY: "auto", padding: "3vh 10px" }}>
+      <div style={{ background: C.bg, borderRadius: 16, maxWidth: 820, margin: "0 auto", padding: "18px 16px 22px" }} className="flex flex-col gap-4">
+        <div className="flex items-start justify-between gap-3">
+          <div style={{ fontSize: 18, fontWeight: 800, fontFamily: FONT_DISPLAY }}>🎲 Bốc thăm chia bảng — {tournament.name}</div>
+          {step !== "reveal" && (
+            <button type="button" onClick={onClose} aria-label="Đóng" style={{ ...btnGhost, padding: "6px 14px", flexShrink: 0 }}>✕ Đóng</button>
+          )}
+        </div>
+
+        {step === "config" && (
+          <>
+            {loadErr && <div style={{ color: C.bad, fontSize: 13 }}>{loadErr}</div>}
+            {entries === null ? (
+              <div style={{ fontSize: 13, color: C.muted }}>Đang tải danh sách chờ…</div>
+            ) : confirmed.length === 0 ? (
+              <EmptyState text="Danh sách chờ chưa có VĐV nào ở trạng thái “Đã xác nhận” — không có ai để bốc thăm." />
+            ) : (
+              <>
+                <div style={{ fontSize: 13, color: C.muted }}>
+                  {confirmed.length} VĐV đã xác nhận trong danh sách chờ · {groups.length} bảng đấu đã tạo ({groups.map((g) => g.name).join(", ")}).
+                  Quá trình bốc thăm hoàn toàn ngẫu nhiên trong phạm vi các điều kiện bên dưới.
+                </div>
+
+                <Field label="Giới hạn số VĐV tối đa / bảng (tùy chọn)">
+                  <input
+                    type="number" min={1} style={{ ...inputStyle, maxWidth: 160 }} placeholder="Không giới hạn"
+                    value={maxPerGroup} onChange={(e) => setMaxPerGroup(e.target.value)}
+                  />
+                </Field>
+
+                <label className="flex items-center gap-2" style={{ fontSize: 13.5, cursor: hasSeeds ? "pointer" : "default", opacity: hasSeeds ? 1 : 0.55 }}>
+                  <input type="checkbox" checked={useSeeds && hasSeeds} disabled={!hasSeeds} onChange={(e) => setUseSeeds(e.target.checked)} />
+                  Áp dụng VĐV hạt giống (các VĐV cùng nhóm hạt giống sẽ không bị xếp chung bảng)
+                  {!hasSeeds && " — chưa có VĐV nào được gán hạt giống trong danh sách chờ"}
+                </label>
+
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <div style={{ fontSize: 13.5, fontWeight: 700 }}>Nhóm "chung đội" (không cùng bảng)</div>
+                    <button type="button" style={{ ...btnGhost, padding: "4px 10px", fontSize: 12 }} onClick={addTeam}>+ Thêm nhóm</button>
+                  </div>
+                  <div style={{ fontSize: 12, color: C.muted }}>
+                    Chỉ dùng tạm cho lần bốc thăm này (không lưu lại). VĐV trong cùng 1 nhóm sẽ được xếp vào các bảng khác nhau.
+                  </div>
+                  {teams.length === 0 ? (
+                    <div style={{ fontSize: 12.5, color: C.muted, fontStyle: "italic" }}>Chưa có nhóm nào.</div>
+                  ) : (
+                    teams.map((team, ti) => (
+                      <div key={ti} style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 10, padding: 10 }} className="flex flex-col gap-2">
+                        <div className="flex items-center justify-between">
+                          <div style={{ fontSize: 12.5, fontWeight: 700, color: C.muted }}>Nhóm {ti + 1}</div>
+                          <button type="button" style={{ ...btnGhost, padding: "2px 8px", fontSize: 11.5, color: C.bad, borderColor: C.bad + "55" }} onClick={() => removeTeam(ti)}>Xóa nhóm</button>
+                        </div>
+                        <div className="flex gap-1" style={{ flexWrap: "wrap" }}>
+                          {team.map((pid) => (
+                            <span key={pid} style={{ fontSize: 12.5, background: C.bg, border: `1px solid ${C.line}`, borderRadius: 999, padding: "3px 10px" }}>
+                              {nameOf(pid)}{" "}
+                              <button type="button" onClick={() => removeTeamMember(ti, pid)} style={{ border: "none", background: "none", cursor: "pointer", color: C.muted, fontWeight: 700 }}>✕</button>
+                            </span>
+                          ))}
+                        </div>
+                        <PlayerCombobox
+                          players={confirmed.map((e) => players.find((p) => p.id === e.player)).filter(Boolean)}
+                          value="" onChange={(idStr) => addTeamMember(ti, idStr)}
+                          excludeIds={[...assignedTeamIds]}
+                          placeholder="+ Thêm VĐV vào nhóm này…"
+                        />
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {submitErr && <div style={{ color: C.bad, fontSize: 13 }}>{submitErr}</div>}
+                <div>
+                  <button type="button" style={btnPrimary} disabled={busy} onClick={submit}>
+                    {busy ? "Đang bốc thăm…" : "Bắt đầu bốc thăm"}
+                  </button>
+                </div>
+              </>
+            )}
+          </>
+        )}
+
+        {(step === "reveal" || step === "done") && order && (
+          <>
+            {step === "reveal" && revealIdx < order.length && (
+              <div style={{ textAlign: "center", padding: "18px 10px", background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14 }}>
+                <div style={{ fontSize: 12, color: C.muted, textTransform: "uppercase", letterSpacing: 0.5 }}>Đang bốc thăm…</div>
+                <div style={{ fontSize: 22, fontWeight: 800, fontFamily: FONT_DISPLAY, margin: "6px 0" }}>{nameOf(order[revealIdx].player_id)}</div>
+                <div style={{ fontSize: 14, color: C.accent, fontWeight: 700 }}>→ Bảng {groupById[order[revealIdx].group_id]?.name}</div>
+              </div>
+            )}
+
+            {step === "reveal" && (
+              <div className="flex items-center gap-2" style={{ flexWrap: "wrap" }}>
+                <button type="button" style={btnGhost} onClick={() => setPaused((v) => !v)}>{paused ? "▶ Tiếp tục" : "⏸ Tạm dừng"}</button>
+                <div className="flex gap-1">
+                  {DRAW_SPEEDS.map((s) => (
+                    <button key={s.id} type="button" onClick={() => setSpeed(s.id)} style={{ ...(speed === s.id ? btnPrimary : btnGhost), padding: "6px 12px", fontSize: 12.5 }}>
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+                <button type="button" style={btnGhost} onClick={skipReveal}>Bỏ qua hiệu ứng</button>
+                <div style={{ fontSize: 12.5, color: C.muted, marginLeft: "auto" }}>{Math.min(revealIdx, order.length)}/{order.length}</div>
+              </div>
+            )}
+
+            {step === "done" && (
+              <div style={{ fontSize: 13.5, color: C.good || C.accent, fontWeight: 700 }}>✓ Đã bốc thăm xong — danh sách bảng đấu đã được cập nhật.</div>
+            )}
+
+            <div className="tt-groups-grid">
+              {groups.map((g) => (
+                <div key={g.id} style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 12, padding: 12 }}>
+                  <div style={{ fontWeight: 800, fontFamily: FONT_DISPLAY, marginBottom: 6 }}>Bảng {g.name}</div>
+                  {revealedByGroup[g.id].length === 0 ? (
+                    <div style={{ fontSize: 12, color: C.muted, fontStyle: "italic" }}>—</div>
+                  ) : (
+                    <div className="flex flex-col gap-1">
+                      {revealedByGroup[g.id].map((pid) => (
+                        <div key={pid} style={{ fontSize: 13 }}>{nameOf(pid)}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {step === "done" && (
+              <div><button type="button" style={btnPrimary} onClick={onClose}>Đóng</button></div>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -3762,6 +4060,37 @@ function TournamentResultsPanel({ tournament: t, data, canEnterResults, onAddRes
    nhập); tính năng thêm/sửa/xóa chỉ hiện khi canManage (Admin/Quản lý giải). Độc lập hoàn toàn với
    Bảng đấu/Vòng loại trực tiếp: đây chỉ là bước đăng ký/duyệt, xác nhận ở đây KHÔNG tự thêm vào bảng
    nào — Admin vẫn tự tay xếp VĐV đã duyệt vào Bảng đấu/Vòng loại như quy trình hiện có. ---------- */
+/* Ô nhập "Hạt giống" (nhóm 1, 2, 3…) cho 1 entry trong Danh sách chờ — lưu ngay khi rời ô (blur),
+   dùng khi Bốc thăm chia bảng (xem DrawGroupsModal). Để trống = không hạt giống. */
+function SeedGroupInput({ entry, onSave }) {
+  const [value, setValue] = useState(entry.seed_group ?? "");
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { setValue(entry.seed_group ?? ""); }, [entry.seed_group]);
+
+  async function commit() {
+    const num = value === "" ? null : Math.max(1, Math.round(Number(value)));
+    if (num === (entry.seed_group ?? null)) return;
+    setSaving(true);
+    try {
+      await onSave(entry.id, num);
+    } catch (err) {
+      alert(err.message || "Có lỗi khi lưu hạt giống.");
+      setValue(entry.seed_group ?? "");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <input
+      type="number" min={1} placeholder="—" value={value} disabled={saving}
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={commit}
+      style={{ ...inputStyle, width: 56, padding: "4px 6px", fontSize: 13, textAlign: "center" }}
+    />
+  );
+}
+
 function TournamentWaitlistModal({ tournament: t, players, canManage, onFetch, onAdd, onEdit, onDelete, onClose }) {
   const [entries, setEntries] = useState(null);
   const [loadErr, setLoadErr] = useState("");
@@ -3839,6 +4168,10 @@ function TournamentWaitlistModal({ tournament: t, players, canManage, onFetch, o
       alert(err.message || "Có lỗi khi xóa.");
     }
   }
+  async function saveSeedGroup(entryId, seedGroup) {
+    await onEdit(entryId, { seed_group: seedGroup });
+    await load();
+  }
 
   const existingPlayerIds = (entries || []).map((e) => e.player);
 
@@ -3886,6 +4219,7 @@ function TournamentWaitlistModal({ tournament: t, players, canManage, onFetch, o
                       <th style={{ textAlign: "left", fontSize: 12, color: C.muted, padding: "8px" }}>Ngày đăng ký</th>
                       <th style={{ textAlign: "left", fontSize: 12, color: C.muted, padding: "8px" }}>VĐV</th>
                       <th style={{ textAlign: "left", fontSize: 12, color: C.muted, padding: "8px" }}>Trạng thái</th>
+                      <th style={{ textAlign: "left", fontSize: 12, color: C.muted, padding: "8px" }} title="Dùng khi Bốc thăm chia bảng — VĐV cùng nhóm hạt giống sẽ không bị xếp chung bảng">Hạt giống</th>
                       <th style={{ textAlign: "left", fontSize: 12, color: C.muted, padding: "8px" }}>Ghi chú</th>
                       {canManage && <th style={{ padding: "8px" }}></th>}
                     </tr>
@@ -3924,6 +4258,13 @@ function TournamentWaitlistModal({ tournament: t, players, canManage, onFetch, o
                             }}>
                               {entry.status === "xac_nhan" ? "Đã xác nhận" : "Chờ"}
                             </span>
+                          </td>
+                          <td style={{ padding: "8px", fontSize: 13 }}>
+                            {canManage ? (
+                              <SeedGroupInput entry={entry} onSave={saveSeedGroup} />
+                            ) : (
+                              entry.seed_group ? `Nhóm ${entry.seed_group}` : "—"
+                            )}
                           </td>
                           <td style={{ padding: "8px", fontSize: 13 }}>
                             {isSelf ? "VĐV tự đăng ký" : "-"}
@@ -4325,6 +4666,9 @@ function TournamentManageModal({ tournament: t, data, perms, handlers, onClose }
             canManageGroups={perms.canEnterResults && isOpen} canEnterMatch={perms.canEnterMatches && isOpen} canEditMatches={perms.canManageMatches}
             onAddGroup={handlers.onAddGroup} onUpdateGroup={handlers.onUpdateGroup} onDeleteGroup={handlers.onDeleteGroup}
             onAddMatch={handlers.onAddMatch} onEditMatch={handlers.onEditMatch} onDeleteMatch={handlers.onDeleteMatch}
+            canDrawGroups={perms.canDrawGroups && isOpen}
+            onDrawGroups={handlers.onDrawGroups} onUndoDraw={handlers.onUndoDraw} onRefreshData={handlers.onRefreshData}
+            onFetchWaitlist={handlers.onFetchWaitlist}
           />
         )}
         {tab === "knockout" && (
@@ -4348,6 +4692,7 @@ function TournamentCard({
   onAddGroup, onUpdateGroup, onDeleteGroup, onGenerateBracket, onDeleteBracket, onRenameKnockoutRound,
   onSetSlotBye, onSetSlotMatch, onClearSlot,
   onSetTournamentRegistration, onFetchWaitlist, onAddWaitlistEntry, onUpdateWaitlistEntry, onDeleteWaitlistEntry,
+  canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData,
 }) {
   const [showManage, setShowManage] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
@@ -4421,10 +4766,11 @@ function TournamentCard({
       {showManage && (
         <TournamentManageModal
           tournament={t} data={data} onClose={() => setShowManage(false)}
-          perms={{ canManage, canEnterResults, canEnterMatches, canManageMatches }}
+          perms={{ canManage, canEnterResults, canEnterMatches, canManageMatches, canDrawGroups }}
           handlers={{
             onAddGroup, onUpdateGroup, onDeleteGroup, onAddMatch, onEditMatch, onDeleteMatch, onAddResult, onEditResult, onDeleteResult,
             onGenerateBracket, onDeleteBracket, onRenameKnockoutRound, onSetSlotBye, onSetSlotMatch, onClearSlot,
+            onDrawGroups, onUndoDraw, onRefreshData, onFetchWaitlist,
           }}
         />
       )}
