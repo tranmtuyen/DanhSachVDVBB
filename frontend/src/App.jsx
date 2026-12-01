@@ -804,6 +804,11 @@ export default function App() {
     if (startTime) params.set("start_time", startTime);
     await apiDownload(`/groups/${groupId}/print_record/?${params.toString()}`);
   }
+  // "Xếp trận đấu": tự động xếp lịch vòng tròn 1 lượt cho 1 bảng (xóa lịch cũ nếu có — đã xác nhận ở UI).
+  async function scheduleGroup(groupId) {
+    await apiPostNoContent(`/groups/${groupId}/schedule/`);
+    await refreshAll();
+  }
   async function editTournament(tid, { name, type, date, dateTo }) {
     // Trạng thái giải đấu luôn TỰ TÍNH từ Từ ngày/Đến ngày (xem Tournament.computed_status ở
     // backend) — không còn nút đóng giải thủ công nữa; Quản trị viên chỉnh ngày diễn ra ở đây thì
@@ -1239,7 +1244,7 @@ export default function App() {
               onFetchWaitlist={fetchWaitlist} onAddWaitlistEntry={addWaitlistEntry}
               onUpdateWaitlistEntry={updateWaitlistEntry} onDeleteWaitlistEntry={deleteWaitlistEntry}
               canDrawGroups={role === "admin"} onDrawGroups={drawGroups} onUndoDraw={undoDraw} onRefreshData={refreshAll}
-              onPrintGroupRecord={printGroupRecord}
+              onPrintGroupRecord={printGroupRecord} onScheduleGroup={scheduleGroup}
             />
           )}
 
@@ -2556,7 +2561,7 @@ function TournamentsTab({
   onAddGroup, onUpdateGroup, onDeleteGroup, onGenerateBracket, onDeleteBracket, onRenameKnockoutRound,
   onSetSlotBye, onSetSlotMatch, onClearSlot,
   onSetTournamentRegistration, onFetchWaitlist, onAddWaitlistEntry, onUpdateWaitlistEntry, onDeleteWaitlistEntry,
-  canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onPrintGroupRecord,
+  canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onPrintGroupRecord, onScheduleGroup,
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -2658,7 +2663,7 @@ function TournamentsTab({
               onFetchWaitlist={onFetchWaitlist} onAddWaitlistEntry={onAddWaitlistEntry}
               onUpdateWaitlistEntry={onUpdateWaitlistEntry} onDeleteWaitlistEntry={onDeleteWaitlistEntry}
               canDrawGroups={canDrawGroups} onDrawGroups={onDrawGroups} onUndoDraw={onUndoDraw} onRefreshData={onRefreshData}
-              onPrintGroupRecord={onPrintGroupRecord}
+              onPrintGroupRecord={onPrintGroupRecord} onScheduleGroup={onScheduleGroup}
             />
           ))}
         </div>
@@ -2847,24 +2852,34 @@ function groupStandings(group, matches, players) {
 }
 
 /* ---------- Thẻ 1 bảng đấu (giao diện dạng lưới, giống mẫu "Bảng A") ---------- */
-function GroupCard({ group, tournamentGroups, matches, players, canManage, onUpdate, onDelete, canEditMatches, canAddMedia, onEditMatch, onDeleteMatch }) {
+function GroupCard({
+  group, tournamentGroups, matches, players, canManage, onUpdate, onDelete, canEditMatches, canAddMedia, onEditMatch, onDeleteMatch,
+  canPrintRecord, onPrintGroupRecord, onScheduleGroup,
+}) {
   const [editing, setEditing] = useState(false);
   const [showMatches, setShowMatches] = useState(false);
+  const [showPrint, setShowPrint] = useState(false);
+  const [scheduling, setScheduling] = useState(false);
   const [err, setErr] = useState("");
   const rows = groupStandings(group, matches, players);
   const usedIds = tournamentGroups.flatMap((g) => g.players);
   const groupMatches = matches.filter((m) => m.group === group.id);
   const matchData = useMemo(() => ({ players }), [players]);
 
+  // Bảng đã có lịch vòng bảng (bất kể trạng thái) — đổi danh sách VĐV lúc này sẽ làm vị trí xếp
+  // trận không còn đúng nữa, nên cảnh báo trước khi cho sửa (xem GroupViewSet.partial_update ở backend,
+  // nơi lịch cũ THỰC SỰ bị xóa nếu danh sách VĐV đổi — cảnh báo ở đây chỉ để người dùng biết trước).
+  const scheduleWarning = "Bảng này đã có lịch vòng bảng. Thay đổi danh sách VĐV sẽ XÓA TOÀN BỘ trận đấu hiện có trong bảng này (kể cả trận đã có kết quả). Tiếp tục?";
+
   async function addMember(idStr) {
     setErr("");
     if (!idStr) return;
+    if (groupMatches.length > 0 && !window.confirm(scheduleWarning)) return;
     try { await onUpdate(group.id, { players: [...group.players, Number(idStr)] }); }
     catch (e) { setErr(e.message); }
   }
   async function removeMember(id) {
-    const hasMatch = groupMatches.some((m) => [m.player_a, m.player_a2, m.player_b, m.player_b2].includes(id));
-    if (hasMatch && !window.confirm("VĐV này đã có trận trong bảng. Gỡ khỏi bảng sẽ KHÔNG xóa các trận đó. Tiếp tục?")) return;
+    if (groupMatches.length > 0 && !window.confirm(scheduleWarning)) return;
     setErr("");
     try { await onUpdate(group.id, { players: group.players.filter((x) => x !== id) }); }
     catch (e) { setErr(e.message); }
@@ -2875,10 +2890,21 @@ function GroupCard({ group, tournamentGroups, matches, players, canManage, onUpd
     if (!window.confirm(msg)) return;
     try { await onDelete(group.id); } catch (e) { alert(e.message); }
   }
+  async function scheduleMatches() {
+    setErr("");
+    if (group.players.length < 2) { setErr("Bảng cần có ít nhất 2 VĐV để xếp trận đấu."); return; }
+    if (groupMatches.length > 0 && !window.confirm(
+      `Bảng ${group.name} đã có ${groupMatches.length} trận đấu. Xếp trận đấu sẽ XÓA TOÀN BỘ các trận hiện có (kể cả trận đã có kết quả) và tạo lịch vòng tròn 1 lượt mới. Tiếp tục?`
+    )) return;
+    setScheduling(true);
+    try { await onScheduleGroup(group.id); }
+    catch (e) { setErr(e.message || "Có lỗi khi xếp trận đấu."); }
+    finally { setScheduling(false); }
+  }
 
   return (
     <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14 }}>
-      <div className="flex items-center justify-between" style={{ padding: "12px 14px", background: C.bg, borderRadius: "13px 13px 0 0" }}>
+      <div className="flex items-center justify-between" style={{ padding: "12px 14px", background: C.bg, borderRadius: "13px 13px 0 0", flexWrap: "wrap", gap: 8 }}>
         <div className="flex items-center gap-3">
           <span
             style={{
@@ -2890,17 +2916,37 @@ function GroupCard({ group, tournamentGroups, matches, players, canManage, onUpd
           </span>
           <span style={{ fontWeight: 800, fontSize: 16, fontFamily: FONT_DISPLAY, color: C.ink }}>Bảng {group.name}</span>
         </div>
-        {canManage && (
-          <div className="flex gap-1">
-            <button type="button" style={{ ...btnGhost, padding: "4px 10px", fontSize: 12 }} onClick={() => setEditing((v) => !v)}>
-              {editing ? "Xong" : "Sửa VĐV"}
-            </button>
-            <button type="button" style={{ ...btnGhost, padding: "4px 10px", fontSize: 12, color: C.bad, borderColor: C.bad + "55" }} onClick={removeGroup}>
-              Xóa
-            </button>
+        {(canManage || canPrintRecord) && (
+          <div className="flex gap-1" style={{ flexWrap: "wrap" }}>
+            {canManage && rows.length >= 2 && (
+              <button type="button" disabled={scheduling} style={{ ...btnGhost, padding: "4px 10px", fontSize: 12 }} onClick={scheduleMatches}>
+                {scheduling ? "Đang xếp…" : "🔀 Xếp trận đấu"}
+              </button>
+            )}
+            {canPrintRecord && (
+              <button type="button" style={{ ...btnGhost, padding: "4px 10px", fontSize: 12 }} onClick={() => setShowPrint(true)}>
+                🖨️ In biên bản
+              </button>
+            )}
+            {canManage && (
+              <>
+                <button type="button" style={{ ...btnGhost, padding: "4px 10px", fontSize: 12 }} onClick={() => setEditing((v) => !v)}>
+                  {editing ? "Xong" : "Sửa VĐV"}
+                </button>
+                <button type="button" style={{ ...btnGhost, padding: "4px 10px", fontSize: 12, color: C.bad, borderColor: C.bad + "55" }} onClick={removeGroup}>
+                  Xóa
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
+
+      {err && <div style={{ padding: "8px 14px 0", color: C.bad, fontSize: 12.5 }}>{err}</div>}
+
+      {showPrint && (
+        <PrintMatchRecordModal group={group} onPrintGroupRecord={onPrintGroupRecord} onClose={() => setShowPrint(false)} />
+      )}
 
       {rows.length === 0 ? (
         <div style={{ padding: "14px", fontSize: 13, color: C.muted }}>Chưa có VĐV trong bảng này.</div>
@@ -2933,7 +2979,6 @@ function GroupCard({ group, tournamentGroups, matches, players, canManage, onUpd
       {editing && canManage && (
         <div style={{ padding: 12, borderTop: `1px solid ${C.line}` }} className="flex flex-col gap-2">
           <PlayerCombobox players={players} value="" onChange={addMember} excludeIds={usedIds} placeholder="— Thêm VĐV vào bảng —" />
-          {err && <div style={{ color: C.bad, fontSize: 12.5 }}>{err}</div>}
         </div>
       )}
 
@@ -3185,11 +3230,11 @@ function BracketMatchCard({ match: m, players }) {
 function GroupsPanel({
   tournament, data, canManageGroups, canEnterMatch, canEditMatches, onAddGroup, onUpdateGroup, onDeleteGroup, onAddMatch, onEditMatch, onDeleteMatch,
   canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onFetchWaitlist, onPrintGroupRecord, canPrintRecord,
+  onScheduleGroup,
 }) {
   const [err, setErr] = useState("");
   const [showDraw, setShowDraw] = useState(false);
   const [undoing, setUndoing] = useState(false);
-  const [showPrint, setShowPrint] = useState(false);
   const groups = (data.groups || []).filter((g) => g.tournament === tournament.id);
   const tMatches = data.matches.filter((m) => m.tournament === tournament.id);
   const unassigned = tMatches.filter((m) => !m.stage);
@@ -3251,26 +3296,16 @@ function GroupsPanel({
               key={g.id} group={g} tournamentGroups={groups} matches={tMatches} players={data.players}
               canManage={canManageGroups} onUpdate={onUpdateGroup} onDelete={onDeleteGroup}
               canEditMatches={canEditMatches} canAddMedia={canEnterMatch} onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch}
+              canPrintRecord={canPrintRecord} onPrintGroupRecord={onPrintGroupRecord} onScheduleGroup={onScheduleGroup}
             />
           ))}
         </div>
       )}
 
-      {groups.length > 0 && (canEnterMatch || canPrintRecord) && (
+      {groups.length > 0 && canEnterMatch && (
         <div className="flex items-start gap-2" style={{ flexWrap: "wrap" }}>
-          {canEnterMatch && (
-            <TournamentMatchForm tournament={tournament} players={data.players} groups={groups} kind="group" onAddMatch={onAddMatch} handicapRules={data.handicapRules} />
-          )}
-          {canPrintRecord && (
-            <button type="button" style={btnGhost} onClick={() => setShowPrint(true)}>🖨️ In biên bản thi đấu</button>
-          )}
+          <TournamentMatchForm tournament={tournament} players={data.players} groups={groups} kind="group" onAddMatch={onAddMatch} handicapRules={data.handicapRules} />
         </div>
-      )}
-
-      {showPrint && (
-        <PrintMatchRecordModal
-          groups={groups} onPrintGroupRecord={onPrintGroupRecord} onClose={() => setShowPrint(false)}
-        />
       )}
 
       {unassigned.length > 0 && (
@@ -3538,8 +3573,7 @@ function DrawGroupsModal({ tournament, groups, players, onFetchWaitlist, onDrawG
 /* ---------- Popup "In biên bản thi đấu": chọn 1 bảng + giờ bắt đầu/khoảng cách trận + định dạng,
    rồi tải file PDF/DOCX về máy (xem apiDownload + printGroupRecord). Giờ đấu CHỈ dùng để hiển thị
    trên bản in — không lưu vào CSDL. ---------- */
-function PrintMatchRecordModal({ groups, onPrintGroupRecord, onClose }) {
-  const [groupId, setGroupId] = useState(groups[0] ? String(groups[0].id) : "");
+function PrintMatchRecordModal({ group, onPrintGroupRecord, onClose }) {
   const [startTime, setStartTime] = useState("08:00");
   const [intervalMinutes, setIntervalMinutes] = useState(30);
   const [fmt, setFmt] = useState("pdf");
@@ -3548,10 +3582,9 @@ function PrintMatchRecordModal({ groups, onPrintGroupRecord, onClose }) {
 
   async function submit(e) {
     e.preventDefault();
-    if (!groupId) { setError("Hãy chọn bảng cần in."); return; }
     setError(""); setBusy(true);
     try {
-      await onPrintGroupRecord(Number(groupId), { fmt, startTime, intervalMinutes: Number(intervalMinutes) || 0 });
+      await onPrintGroupRecord(group.id, { fmt, startTime, intervalMinutes: Number(intervalMinutes) || 0 });
     } catch (err) {
       setError(err.message || "Có lỗi khi in biên bản.");
     } finally {
@@ -3563,15 +3596,9 @@ function PrintMatchRecordModal({ groups, onPrintGroupRecord, onClose }) {
     <div style={{ position: "fixed", inset: 0, background: "rgba(16,22,43,0.6)", zIndex: 80, overflowY: "auto", padding: "3vh 10px" }}>
       <form onSubmit={submit} style={{ background: C.bg, borderRadius: 16, maxWidth: 440, margin: "0 auto", padding: "18px 16px 22px" }} className="flex flex-col gap-4">
         <div className="flex items-start justify-between gap-3">
-          <div style={{ fontSize: 18, fontWeight: 800, fontFamily: FONT_DISPLAY }}>🖨️ In biên bản thi đấu</div>
+          <div style={{ fontSize: 18, fontWeight: 800, fontFamily: FONT_DISPLAY }}>🖨️ In biên bản — Bảng {group.name}</div>
           <button type="button" onClick={onClose} aria-label="Đóng" style={{ ...btnGhost, padding: "6px 14px", flexShrink: 0 }}>✕ Đóng</button>
         </div>
-
-        <Field label="Bảng cần in">
-          <select style={inputStyle} value={groupId} onChange={(e) => setGroupId(e.target.value)}>
-            {groups.map((g) => <option key={g.id} value={g.id}>Bảng {g.name}</option>)}
-          </select>
-        </Field>
 
         <div className="grid grid-cols-2 gap-3">
           <Field label="Giờ bắt đầu trận đầu tiên">
@@ -4774,7 +4801,7 @@ function TournamentManageModal({ tournament: t, data, perms, handlers, onClose }
             canDrawGroups={perms.canDrawGroups && isOpen}
             onDrawGroups={handlers.onDrawGroups} onUndoDraw={handlers.onUndoDraw} onRefreshData={handlers.onRefreshData}
             onFetchWaitlist={handlers.onFetchWaitlist} onPrintGroupRecord={handlers.onPrintGroupRecord}
-            canPrintRecord={perms.canEnterResults}
+            canPrintRecord={perms.canEnterResults} onScheduleGroup={handlers.onScheduleGroup}
           />
         )}
         {tab === "knockout" && (
@@ -4798,7 +4825,7 @@ function TournamentCard({
   onAddGroup, onUpdateGroup, onDeleteGroup, onGenerateBracket, onDeleteBracket, onRenameKnockoutRound,
   onSetSlotBye, onSetSlotMatch, onClearSlot,
   onSetTournamentRegistration, onFetchWaitlist, onAddWaitlistEntry, onUpdateWaitlistEntry, onDeleteWaitlistEntry,
-  canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onPrintGroupRecord,
+  canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onPrintGroupRecord, onScheduleGroup,
 }) {
   const [showManage, setShowManage] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
@@ -4876,7 +4903,7 @@ function TournamentCard({
           handlers={{
             onAddGroup, onUpdateGroup, onDeleteGroup, onAddMatch, onEditMatch, onDeleteMatch, onAddResult, onEditResult, onDeleteResult,
             onGenerateBracket, onDeleteBracket, onRenameKnockoutRound, onSetSlotBye, onSetSlotMatch, onClearSlot,
-            onDrawGroups, onUndoDraw, onRefreshData, onFetchWaitlist, onPrintGroupRecord,
+            onDrawGroups, onUndoDraw, onRefreshData, onFetchWaitlist, onPrintGroupRecord, onScheduleGroup,
           }}
         />
       )}

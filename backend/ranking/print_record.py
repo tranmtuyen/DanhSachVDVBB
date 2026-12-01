@@ -61,13 +61,21 @@ def handicap_text_for(rules, diff):
     return ""
 
 
+def seeded_members(group):
+    """Trả về list VĐV trong bảng, sắp theo "số báo danh" (Điểm giảm dần, đồng điểm theo Tên A→Z) —
+    thứ tự này dùng xuyên suốt biên bản thi đấu VÀ khi bấm "Xếp trận đấu" (xem
+    services.schedule_group_round_robin) để 2 tính năng luôn khớp nhau."""
+    members = list(group.players.all())
+    members.sort(key=lambda p: (-p.rating, p.name))
+    return members
+
+
 def build_record_context(group, *, start_time_str=None, interval_minutes=30):
     """Lắp dữ liệu cho biên bản 1 bảng đấu. Ném ValueError nếu bảng chưa đủ điều kiện (<2 VĐV)."""
     tournament = group.tournament
-    members = list(group.players.all())
+    members = seeded_members(group)
     if len(members) < 2:
         raise ValueError("Bảng cần có ít nhất 2 VĐV để in biên bản thi đấu.")
-    members.sort(key=lambda p: (-p.rating, p.name))
     seed_of = {p.id: i + 1 for i, p in enumerate(members)}
     by_seed = {i + 1: p for i, p in enumerate(members)}
     rating_of = {p.id: p.rating for p in members}
@@ -227,9 +235,14 @@ def render_pdf(ctx):
 
     t2_start = 4  # cột bắt đầu của Bảng 2 (sau 3 cột Bảng 1 + 1 cột đệm)
     t2_cross_start = t2_start + 2  # cột bắt đầu của vùng ma trận chéo "1..n"
+    # Cột STT (Bảng 1 & Bảng 2): co vừa nội dung (số thứ tự + tiêu đề "STT") thay vì để quá rộng.
+    # Cột "1..n, Thắng, Thua, Tỷ số, Hạng" (Bảng 2): đồng bộ bằng nhau, lấy độ rộng cột "Thắng" cũ
+    # (13mm) làm chuẩn — theo yêu cầu người dùng.
+    STT_W = 10 * mm
+    T2_STD_W = 13 * mm
     combined_colwidths = (
-        [16 * mm, 55 * mm, 18 * mm, GAP_W]
-        + [11 * mm, 42 * mm] + [10 * mm] * n + [13 * mm, 13 * mm, 15 * mm, 12 * mm]
+        [STT_W, 55 * mm, 18 * mm, GAP_W]
+        + [STT_W, 42 * mm] + [T2_STD_W] * n + [T2_STD_W] * 4
     )
     t12 = Table(combined_data, colWidths=combined_colwidths, rowHeights=[ROW_H] * len(combined_data))
     t12.hAlign = "CENTER"
@@ -257,7 +270,7 @@ def render_pdf(ctx):
     story += [t12, Spacer(1, 10)]
 
     # ---- Bảng 3: lịch thi đấu ----
-    sched_header = ["STT\nTrận đấu", "Giờ\nđấu", "Tên VĐV", "Tên VĐV", "Điểm\nchấp", "Ván 1", "Ván 2", "Ván 3", "Ván 4", "Ván 5", "Kết quả"]
+    sched_header = ["Trận đấu", "Giờ\nđấu", "Tên VĐV", "Tên VĐV", "Điểm\nchấp", "Ván 1", "Ván 2", "Ván 3", "Ván 4", "Ván 5", "Kết quả"]
     sched_data = [sched_header]
     for s in ctx["schedule"]:
         sched_data.append([
@@ -378,8 +391,12 @@ def render_docx(ctx):
     # QUAN TRỌNG: phải gán width CỐ ĐỊNH cho chính 2 ô của bảng "vỏ" này (bằng đúng tổng độ rộng các
     # cột của bảng con bên trong) — nếu không, Word sẽ co nhỏ 2 bảng con lại để chia đều 50/50 trong
     # ô chứa chúng, làm cột "Tên VĐV" bị bóp hẹp và tên dài vỡ dòng xấu, dù bảng con đã đặt width.
-    T1_TOTAL_W = 16 + 55 + 18
-    T2_TOTAL_W = 11 + 42 + 10 * len(ctx["members"]) + 13 + 13 + 15 + 12
+    # Cột STT (Bảng 1 & Bảng 2): co vừa nội dung. Cột "1..n, Thắng, Thua, Tỷ số, Hạng" (Bảng 2): đồng
+    # bộ bằng nhau, lấy độ rộng cột "Thắng" cũ (13mm) làm chuẩn — khớp với render_pdf ở trên.
+    STT_W_MM = 10
+    T2_STD_W_MM = 13
+    T1_TOTAL_W = STT_W_MM + 55 + 18
+    T2_TOTAL_W = STT_W_MM + 42 + T2_STD_W_MM * (len(ctx["members"]) + 4)
     outer = doc.add_table(rows=1, cols=2)
     outer.alignment = WD_TABLE_ALIGNMENT.CENTER
     set_col_widths(outer, [T1_TOTAL_W, T2_TOTAL_W])
@@ -395,7 +412,7 @@ def render_docx(ctx):
         row = t1.add_row().cells
         set_cell_text(row[0], m["seed"]); set_cell_text(row[1], m["name"], align_center=False); set_cell_text(row[2], m["rating"])
     set_fixed_row_height(t1)
-    set_col_widths(t1, [16, 55, 18])
+    set_col_widths(t1, [STT_W_MM, 55, 18])
 
     # Bảng 2 (bảng chéo)
     n = len(ctx["members"])
@@ -419,12 +436,12 @@ def render_docx(ctx):
         set_cell_text(cells[2 + n], row["w"]); set_cell_text(cells[3 + n], row["l"])
         set_cell_text(cells[4 + n], row["diff"]); set_cell_text(cells[5 + n], row["rank"])
     set_fixed_row_height(t2)
-    set_col_widths(t2, [11, 42] + [10] * n + [13, 13, 15, 12])
+    set_col_widths(t2, [STT_W_MM, 42] + [T2_STD_W_MM] * n + [T2_STD_W_MM] * 4)
 
     doc.add_paragraph()
 
     # Bảng 3: lịch thi đấu
-    t3_headers = ["STT\nTrận đấu", "Giờ đấu", "Tên VĐV", "Tên VĐV", "Điểm chấp", "Ván 1", "Ván 2", "Ván 3", "Ván 4", "Ván 5", "Kết quả"]
+    t3_headers = ["Trận đấu", "Giờ đấu", "Tên VĐV", "Tên VĐV", "Điểm chấp", "Ván 1", "Ván 2", "Ván 3", "Ván 4", "Ván 5", "Kết quả"]
     t3 = doc.add_table(rows=1, cols=len(t3_headers))
     t3.style = "Table Grid"
     t3.alignment = WD_TABLE_ALIGNMENT.CENTER

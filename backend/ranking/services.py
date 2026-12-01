@@ -455,12 +455,50 @@ def delete_result(result):
     result.delete()
 
 
-def delete_group(group):
-    """Xóa bảng đấu: xóa các trận vòng bảng thuộc bảng này (hoàn tác điểm), rồi xóa bảng."""
+def clear_group_matches(group):
+    """Xóa TOÀN BỘ trận vòng bảng thuộc 1 bảng đấu (mọi trạng thái, kể cả đã có kết quả), hoàn tác
+    điểm Elo cho các trận đã hoàn thành. Dùng khi: (a) "Xếp trận đấu" ghi đè lịch cũ, (b) danh sách
+    VĐV trong bảng thay đổi (thêm/gỡ VĐV) làm lịch đã xếp theo vị trí không còn hợp lệ, (c) xóa cả bảng."""
     for m in Match.objects.filter(group=group):
         _revert(m)
         m.delete()
+
+
+def delete_group(group):
+    """Xóa bảng đấu: xóa các trận vòng bảng thuộc bảng này (hoàn tác điểm), rồi xóa bảng."""
+    clear_group_matches(group)
     group.delete()
+
+
+def schedule_group_round_robin(group):
+    """"Xếp trận đấu": xóa lịch vòng bảng cũ (nếu có, KỂ CẢ trận đã có kết quả — đã xác nhận với người
+    dùng ở phía giao diện trước khi gọi) rồi tạo lại toàn bộ trận "vòng tròn 1 lượt" (đánh đơn) giữa
+    các VĐV trong bảng, theo đúng thứ tự "số báo danh" dùng khi in biên bản (print_record.seeded_members
+    — Điểm giảm dần, đồng điểm theo Tên A→Z). Mọi trận tạo ra ở trạng thái "Sắp diễn ra" (chưa có tỷ số/
+    điểm chấp) — Admin tự nhập kết quả sau, như trận vòng bảng nhập tay bình thường.
+
+    Lưu ý quan trọng: thứ tự "số báo danh" này KHÔNG được lưu lại — nếu sau đó đổi VĐV trong bảng
+    (gỡ/thêm), toàn bộ lịch vừa xếp sẽ tự động bị hủy (xem GroupViewSet.partial_update) và Admin phải
+    bấm lại "Xếp trận đấu" để xếp lại theo danh sách VĐV mới, đúng vị trí."""
+    from . import print_record  # import cục bộ để tránh phụ thuộc vòng (print_record không import services)
+
+    tournament = group.tournament
+    if tournament.computed_status == "da_ket_thuc":
+        raise ValueError("Giải đấu đã kết thúc, không thể xếp trận đấu.")
+    members = print_record.seeded_members(group)
+    if len(members) < 2:
+        raise ValueError("Bảng cần có ít nhất 2 VĐV để xếp trận đấu.")
+
+    clear_group_matches(group)
+    by_seed = {i + 1: p for i, p in enumerate(members)}
+    created = []
+    for seed_a, seed_b in print_record.round_robin_pairs(len(members)):
+        m = record_match(
+            tournament=tournament, mode="don", status="scheduled", stage="bang", group=group,
+            player_a=by_seed[seed_a], player_b=by_seed[seed_b], date=tournament.date,
+        )
+        created.append(m)
+    return created
 
 
 def delete_tournament(tournament):

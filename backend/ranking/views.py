@@ -672,6 +672,31 @@ class GroupViewSet(viewsets.ModelViewSet):
         services.delete_group(self.get_object())
         return Response(status=204)
 
+    def partial_update(self, request, *args, **kwargs):
+        """Nếu request đổi danh sách VĐV (`players`), và bảng đang có trận vòng bảng đã xếp (mọi
+        trạng thái) thì hủy TOÀN BỘ lịch cũ — vì lịch đã xếp dựa theo VỊ TRÍ VĐV trong bảng (xem
+        services.schedule_group_round_robin), đổi danh sách làm vị trí không còn đúng nữa. Giao diện
+        đã hỏi xác nhận người dùng trước khi gọi PATCH này; xử lý lại ở đây để luôn đúng dù gọi từ đâu."""
+        group = self.get_object()
+        old_ids = set(group.players.values_list("id", flat=True)) if "players" in request.data else None
+        response = super().partial_update(request, *args, **kwargs)
+        if old_ids is not None:
+            group.refresh_from_db()
+            new_ids = set(group.players.values_list("id", flat=True))
+            if old_ids != new_ids:
+                services.clear_group_matches(group)
+        return response
+
+    @action(detail=True, methods=["post"])
+    def schedule(self, request, pk=None):
+        """"Xếp trận đấu": tự động xếp lịch vòng tròn 1 lượt cho bảng — xem services.schedule_group_round_robin."""
+        group = self.get_object()
+        try:
+            services.schedule_group_round_robin(group)
+        except ValueError as e:
+            raise ValidationError(str(e))
+        return Response(status=204)
+
     @action(detail=True, methods=["get"])
     def print_record(self, request, pk=None):
         """Xuất "Biên bản thi đấu" (PDF/DOCX) cho 1 bảng — xem ranking/print_record.py. GET nên
