@@ -2863,7 +2863,13 @@ function GroupCard({
   const [err, setErr] = useState("");
   const rows = groupStandings(group, matches, players);
   const usedIds = tournamentGroups.flatMap((g) => g.players);
-  const groupMatches = matches.filter((m) => m.group === group.id);
+  // Sắp theo Ngày đấu rồi theo thứ tự TẠO (id tăng dần) — không dùng nguyên thứ tự trả về từ API
+  // (API sắp "-date" chung cho mọi màn hình, các trận CÙNG NGÀY thì thứ tự không xác định). "Xếp trận
+  // đấu" tạo các trận LẦN LƯỢT đúng theo thứ tự vòng tròn (1-4, 2-3, 1-3, 2-4, 1-2, 3-4...) nên id tăng
+  // dần ở đây sẽ khớp ĐÚNG thứ tự hiển thị trong Biên bản thi đấu (bảng 3).
+  const groupMatches = matches
+    .filter((m) => m.group === group.id)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id - b.id));
   const matchData = useMemo(() => ({ players }), [players]);
 
   // Bảng đã có lịch vòng bảng (bất kể trạng thái) — đổi danh sách VĐV lúc này sẽ làm vị trí xếp
