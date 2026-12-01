@@ -204,40 +204,57 @@ def render_pdf(ctx):
     def P(text, style=base_cell):
         return Paragraph(str(text) if text != "" else "&nbsp;", style)
 
-    # ---- Bảng 1 + Bảng 2 cạnh nhau ----
-    t1_data = [["STT", "Tên VĐV", "Điểm"]] + [[P(m["seed"]), P(m["name"]), P(m["rating"])] for m in ctx["members"]]
-    t1 = Table(t1_data, colWidths=[16 * mm, 55 * mm, 18 * mm])
+    # ---- Bảng 1 + Bảng 2 cạnh nhau: GỘP thành 1 bảng duy nhất (có 1 cột đệm trống ở giữa) ----
+    # Lưu ý kỹ thuật: reportlab KHÔNG áp dụng đúng hAlign (căn giữa trang) khi 1 Table chứa Table con
+    # lồng bên trong ô của nó — đã kiểm chứng trực tiếp. Vì vậy không lồng 2 bảng con như trước, mà
+    # ghép toàn bộ cột của cả 2 bảng vào 1 Table phẳng duy nhất để hAlign hoạt động chính xác.
+    ROW_H = 12 * mm  # chiều cao cố định mỗi dòng (cả 3 bảng) — theo yêu cầu người dùng
+    GAP_W = 8 * mm
 
     n = len(ctx["members"])
-    t2_header = ["STT", "Tên VĐV"] + [str(i + 1) for i in range(n)] + ["Thắng", "Thua", "Tỷ số", "Hạng"]
-    t2_data = [t2_header]
-    for row in ctx["cross_rows"]:
-        line = [P(row["seed"]), P(row["name"])]
+    header_row = (
+        ["STT", "Tên VĐV", "Điểm", ""]
+        + ["STT", "Tên VĐV"] + [str(i + 1) for i in range(n)] + ["Thắng", "Thua", "Tỷ số", "Hạng"]
+    )
+    combined_data = [header_row]
+    for m, row in zip(ctx["members"], ctx["cross_rows"]):
+        line = [P(m["seed"]), P(m["name"]), P(m["rating"]), ""]
+        line += [P(row["seed"]), P(row["name"])]
         for i, cell in enumerate(row["cells"]):
             line.append(P("█" if i == row["seed"] - 1 else cell))
         line += [P(row["w"]), P(row["l"]), P(row["diff"]), P(row["rank"])]
-        t2_data.append(line)
-    t2_colwidths = [11 * mm, 42 * mm] + [10 * mm] * n + [13 * mm, 13 * mm, 15 * mm, 12 * mm]
-    t2 = Table(t2_data, colWidths=t2_colwidths)
+        combined_data.append(line)
 
-    grid_style = [
+    t2_start = 4  # cột bắt đầu của Bảng 2 (sau 3 cột Bảng 1 + 1 cột đệm)
+    t2_cross_start = t2_start + 2  # cột bắt đầu của vùng ma trận chéo "1..n"
+    combined_colwidths = (
+        [16 * mm, 55 * mm, 18 * mm, GAP_W]
+        + [11 * mm, 42 * mm] + [10 * mm] * n + [13 * mm, 13 * mm, 15 * mm, 12 * mm]
+    )
+    t12 = Table(combined_data, colWidths=combined_colwidths, rowHeights=[ROW_H] * len(combined_data))
+    t12.hAlign = "CENTER"
+
+    combined_style = [
         ("FONTNAME", (0, 0), (-1, -1), "TTF-DejaVu"),
         ("FONTNAME", (0, 0), (-1, 0), "TTF-DejaVu-Bold"),
         ("FONTSIZE", (0, 0), (-1, -1), 9),
-        ("GRID", (0, 0), (-1, -1), 0.6, colors.black),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
+        ("GRID", (0, 0), (2, -1), 0.6, colors.black),
+        ("GRID", (t2_start, 0), (-1, -1), 0.6, colors.black),
+        ("BACKGROUND", (0, 0), (2, 0), colors.whitesmoke),
+        ("BACKGROUND", (t2_start, 0), (-1, 0), colors.whitesmoke),
         ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("ALIGN", (1, 1), (1, -1), "LEFT"),
+        ("ALIGN", (t2_start + 1, 1), (t2_start + 1, -1), "LEFT"),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        # Giảm đệm trên/dưới để dòng cao cố định 12mm vẫn đủ chỗ cho tiêu đề 2 dòng (vd "STT\nTrận đấu").
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
     ]
-    t1.setStyle(TableStyle(grid_style + [("ALIGN", (1, 1), (1, -1), "LEFT")]))
-    diag_style = list(grid_style) + [("ALIGN", (2, 1), (1, -1), "LEFT")]
     for i in range(n):
-        diag_style.append(("BACKGROUND", (2 + i, 1 + i), (2 + i, 1 + i), colors.black))
-    t2.setStyle(TableStyle(diag_style))
+        combined_style.append(("BACKGROUND", (t2_cross_start + i, 1 + i), (t2_cross_start + i, 1 + i), colors.black))
+    t12.setStyle(TableStyle(combined_style))
 
-    side_by_side = Table([[t1, t2]], colWidths=[91 * mm, None])
-    side_by_side.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (1, 0), (1, 0), 10)]))
-    story += [side_by_side, Spacer(1, 10)]
+    story += [t12, Spacer(1, 10)]
 
     # ---- Bảng 3: lịch thi đấu ----
     sched_header = ["STT\nTrận đấu", "Giờ\nđấu", "Tên VĐV", "Tên VĐV", "Điểm\nchấp", "Ván 1", "Ván 2", "Ván 3", "Ván 4", "Ván 5", "Kết quả"]
@@ -250,13 +267,26 @@ def render_pdf(ctx):
             P(""), P(""), P(""), P(""), P(""), P(s["result"]),
         ])
     sched_colwidths = [16 * mm, 14 * mm, 55 * mm, 55 * mm, 14 * mm] + [14 * mm] * 5 + [16 * mm]
-    t3 = Table(sched_data, colWidths=sched_colwidths, repeatRows=1)
-    t3.setStyle(TableStyle(grid_style + [("ALIGN", (2, 1), (3, -1), "LEFT")]))
+    t3 = Table(sched_data, colWidths=sched_colwidths, rowHeights=[ROW_H] * len(sched_data), repeatRows=1)
+    t3.hAlign = "CENTER"
+    sched_style = [
+        ("FONTNAME", (0, 0), (-1, -1), "TTF-DejaVu"),
+        ("FONTNAME", (0, 0), (-1, 0), "TTF-DejaVu-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("GRID", (0, 0), (-1, -1), 0.6, colors.black),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("ALIGN", (2, 1), (3, -1), "LEFT"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]
+    t3.setStyle(TableStyle(sched_style))
     story += [t3, Spacer(1, 10)]
 
     if ctx["is_co_chap"] and ctx["handicap_rules"]:
         story.append(Paragraph("Chấp điểm:", ParagraphStyle("b", fontName="TTF-DejaVu-Bold", fontSize=9)))
-        legend = "    ".join(f"{r['range_text']} = {r['handicap_text']}" for r in ctx["handicap_rules"])
+        legend = " | ".join(f"{r['range_text']} = {r['handicap_text']}" for r in ctx["handicap_rules"])
         story.append(Paragraph(legend, small_style))
 
     doc.build(story)
@@ -267,10 +297,13 @@ def render_pdf(ctx):
 def render_docx(ctx):
     from docx import Document
     from docx.enum.section import WD_ORIENT
+    from docx.enum.table import WD_ROW_HEIGHT_RULE, WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt, Mm
     from docx.oxml.ns import qn
     from docx.oxml import OxmlElement
+
+    ROW_H_MM = 12  # chiều cao cố định mỗi dòng (cả 3 bảng) — theo yêu cầu người dùng
 
     def shade_cell(cell, color_hex):
         tcPr = cell._tc.get_or_add_tcPr()
@@ -289,10 +322,40 @@ def render_docx(ctx):
         run.font.bold = bold
         run.font.name = "Times New Roman"
 
+    def set_fixed_row_height(table):
+        # AT_LEAST (chứ không phải EXACTLY): đảm bảo mỗi dòng cao tối thiểu 12mm như yêu cầu, nhưng
+        # vẫn tự giãn ra nếu nội dung (vd tiêu đề 2 dòng, tên VĐV dài bị xuống dòng) cần nhiều hơn —
+        # tránh bị cắt/đè chữ, điều EXACTLY sẽ gây ra.
+        for row in table.rows:
+            row.height = Mm(ROW_H_MM)
+            row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+
+    def strip_leading_empty_paragraph(cell):
+        # Mặc định mỗi ô có sẵn 1 đoạn văn rỗng — bỏ đi để bảng lồng bên trong không bị thụt xuống.
+        p = cell.paragraphs[0]
+        if not p.text:
+            p._element.getparent().remove(p._element)
+
+    def set_col_widths(table, widths_mm):
+        # Word mặc định tự chia đều độ rộng cột theo nội dung ("AutoFit") — với bảng lồng trong 1 ô
+        # của bảng khác, điều này làm cột "Tên VĐV" bị bóp quá hẹp, tên dài vỡ thành nhiều dòng rất
+        # xấu. Phải set CẢ 2 chỗ: lưới cột của bảng (tblGrid, qua table.columns[i].width) LẪN width
+        # từng ô (tcW, qua cell.width) — chỉ set 1 trong 2 sẽ khiến Word/LibreOffice bị lệch dữ liệu
+        # giữa lưới cột và ô, gây tràn/lệch cột khi hiển thị.
+        table.autofit = False
+        table.allow_autofit = False
+        for i, w in enumerate(widths_mm):
+            table.columns[i].width = Mm(w)
+        for row in table.rows:
+            for i, w in enumerate(widths_mm):
+                row.cells[i].width = Mm(w)
+
     doc = Document()
     section = doc.sections[0]
     section.orientation = WD_ORIENT.LANDSCAPE
-    section.page_width, section.page_height = section.page_height, section.page_width
+    # Đặt rõ khổ A4 ngang (297x210mm) — khổ giấy mặc định của python-docx là Letter (8.5x11in),
+    # chỉ hoán đổi width/height của Letter sẽ ra Letter-ngang chứ không phải A4-ngang.
+    section.page_width, section.page_height = Mm(297), Mm(210)
     for attr in ("top_margin", "bottom_margin", "left_margin", "right_margin"):
         setattr(section, attr, Mm(12))
 
@@ -311,21 +374,34 @@ def render_docx(ctx):
     r.bold = True; r.font.size = Pt(13); r.font.name = "Times New Roman"
     doc.add_paragraph()
 
+    # Bảng 1 + Bảng 2 lồng cạnh nhau trong 1 bảng "vỏ" vô hình (ô trái/phải), rồi căn giữa cả khối.
+    # QUAN TRỌNG: phải gán width CỐ ĐỊNH cho chính 2 ô của bảng "vỏ" này (bằng đúng tổng độ rộng các
+    # cột của bảng con bên trong) — nếu không, Word sẽ co nhỏ 2 bảng con lại để chia đều 50/50 trong
+    # ô chứa chúng, làm cột "Tên VĐV" bị bóp hẹp và tên dài vỡ dòng xấu, dù bảng con đã đặt width.
+    T1_TOTAL_W = 16 + 55 + 18
+    T2_TOTAL_W = 11 + 42 + 10 * len(ctx["members"]) + 13 + 13 + 15 + 12
+    outer = doc.add_table(rows=1, cols=2)
+    outer.alignment = WD_TABLE_ALIGNMENT.CENTER
+    set_col_widths(outer, [T1_TOTAL_W, T2_TOTAL_W])
+    outer_cells = outer.rows[0].cells
+
     # Bảng 1
-    t1 = doc.add_table(rows=1, cols=3)
+    strip_leading_empty_paragraph(outer_cells[0])
+    t1 = outer_cells[0].add_table(rows=1, cols=3)
     t1.style = "Table Grid"
     for i, h_ in enumerate(["STT", "Tên VĐV", "Điểm"]):
         set_cell_text(t1.rows[0].cells[i], h_, bold=True)
     for m in ctx["members"]:
         row = t1.add_row().cells
         set_cell_text(row[0], m["seed"]); set_cell_text(row[1], m["name"], align_center=False); set_cell_text(row[2], m["rating"])
-
-    doc.add_paragraph()
+    set_fixed_row_height(t1)
+    set_col_widths(t1, [16, 55, 18])
 
     # Bảng 2 (bảng chéo)
     n = len(ctx["members"])
     cols = 2 + n + 4
-    t2 = doc.add_table(rows=1, cols=cols)
+    strip_leading_empty_paragraph(outer_cells[1])
+    t2 = outer_cells[1].add_table(rows=1, cols=cols)
     t2.style = "Table Grid"
     headers = ["STT", "Tên VĐV"] + [str(i + 1) for i in range(n)] + ["Thắng", "Thua", "Tỷ số", "Hạng"]
     for i, h_ in enumerate(headers):
@@ -342,6 +418,8 @@ def render_docx(ctx):
                 set_cell_text(c, val)
         set_cell_text(cells[2 + n], row["w"]); set_cell_text(cells[3 + n], row["l"])
         set_cell_text(cells[4 + n], row["diff"]); set_cell_text(cells[5 + n], row["rank"])
+    set_fixed_row_height(t2)
+    set_col_widths(t2, [11, 42] + [10] * n + [13, 13, 15, 12])
 
     doc.add_paragraph()
 
@@ -349,6 +427,7 @@ def render_docx(ctx):
     t3_headers = ["STT\nTrận đấu", "Giờ đấu", "Tên VĐV", "Tên VĐV", "Điểm chấp", "Ván 1", "Ván 2", "Ván 3", "Ván 4", "Ván 5", "Kết quả"]
     t3 = doc.add_table(rows=1, cols=len(t3_headers))
     t3.style = "Table Grid"
+    t3.alignment = WD_TABLE_ALIGNMENT.CENTER
     for i, h_ in enumerate(t3_headers):
         set_cell_text(t3.rows[0].cells[i], h_, bold=True)
     for s in ctx["schedule"]:
@@ -360,13 +439,15 @@ def render_docx(ctx):
         for i in range(5):
             set_cell_text(cells[5 + i], "")
         set_cell_text(cells[10], s["result"])
+    set_fixed_row_height(t3)
+    set_col_widths(t3, [16, 14, 55, 55, 14, 14, 14, 14, 14, 14, 16])
 
     if ctx["is_co_chap"] and ctx["handicap_rules"]:
         doc.add_paragraph()
         p = doc.add_paragraph()
         r = p.add_run("Chấp điểm:")
         r.bold = True; r.font.size = Pt(10); r.font.name = "Times New Roman"
-        legend = "    ".join(f"{rr['range_text']} = {rr['handicap_text']}" for rr in ctx["handicap_rules"])
+        legend = " | ".join(f"{rr['range_text']} = {rr['handicap_text']}" for rr in ctx["handicap_rules"])
         p2 = doc.add_paragraph()
         r2 = p2.add_run(legend)
         r2.font.size = Pt(9.5); r2.font.name = "Times New Roman"
