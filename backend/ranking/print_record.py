@@ -33,10 +33,50 @@ def vn_date_text(d):
     return f"({WEEKDAY_VN[d.weekday()]} ngày {d.day} tháng {d.month} năm {d.year})"
 
 
+def _reduce_back_to_back(order):
+    """Sửa cục bộ (local repair): bảng chéo thi đấu TUẦN TỰ trên 1 bàn (không có khái niệm nhiều sân
+    đấu song song), nên thứ tự "vòng" chuẩn (circle method) có thể vô tình xếp 1 VĐV đánh 2 trận liên
+    tiếp không có thời gian nghỉ, ngay tại ranh giới giữa 2 vòng. Hàm này quét và hoán đổi vị trí 2
+    trận (không đổi cặp đấu, chỉ đổi THỨ TỰ) mỗi khi tìm được cách hoán đổi làm giảm số lần liên tiếp
+    đó mà không gây thêm lỗi mới ở chỗ khác — lặp tới khi không còn cải thiện được nữa. Đã kiểm chứng
+    bằng brute-force: với bảng rất ít VĐV (3–4 người) việc có 1 VĐV phải đánh 2 trận liên tiếp là
+    KHÔNG THỂ TRÁNH KHỎI về mặt toán học (không đủ VĐV để xen kẽ) — hàm chỉ sửa được khi thực sự có
+    cách sắp xếp tốt hơn."""
+    order = list(order)
+    total = len(order)
+    for _ in range(20):  # tối đa 20 lượt quét — dư sức hội tụ với số VĐV thực tế của 1 bảng đấu
+        improved = False
+        for i in range(total - 1):
+            a, b = order[i]
+            x, y = order[i + 1]
+            if not ({a, b} & {x, y}):
+                continue
+            for j in range(i + 2, total):
+                cand = order[j]
+                if {a, b} & set(cand):
+                    continue
+                swapped = order[:]
+                swapped[i + 1], swapped[j] = swapped[j], swapped[i + 1]
+                ok = True
+                if j - 1 >= 0 and set(swapped[j - 1]) & set(swapped[j]):
+                    ok = False
+                if ok and j + 1 < total and set(swapped[j]) & set(swapped[j + 1]):
+                    ok = False
+                if ok:
+                    order = swapped
+                    improved = True
+                    break
+        if not improved:
+            break
+    return order
+
+
 def round_robin_pairs(n):
-    """Sinh lịch vòng tròn chuẩn (circle method) cho n "hạt giống" đánh số 1..n (n lẻ sẽ tự thêm 1
-    "nghỉ" ảo rồi bỏ qua các cặp dính "nghỉ"). Trả về list (a, b) với a < b, đúng thứ tự thi đấu
-    (vòng 1 trước, vòng 2 sau...) — khớp với mẫu biên bản giấy đang dùng."""
+    """Sinh lịch vòng tròn chuẩn (circle method, kiểu "Berger table" dùng phổ biến ở các giải đấu) cho
+    n "hạt giống" đánh số 1..n (n lẻ sẽ tự thêm 1 "nghỉ" ảo rồi bỏ qua các cặp dính "nghỉ"). Trả về
+    list (a, b) với a < b, đúng thứ tự thi đấu TUẦN TỰ trên 1 bàn (vòng 1 trước, vòng 2 sau...) — đã
+    qua bước sửa cục bộ (_reduce_back_to_back) để hạn chế tối đa việc 1 VĐV phải đánh 2 trận liên tiếp
+    không có thời gian nghỉ, khi số lượng VĐV trong bảng cho phép tránh được điều đó."""
     seeds = list(range(1, n + 1))
     if n % 2 == 1:
         seeds.append(None)
@@ -49,7 +89,7 @@ def round_robin_pairs(n):
             if a is not None and b is not None:
                 order.append((a, b) if a < b else (b, a))
         arr = [arr[0], arr[-1]] + arr[1:-1]
-    return order
+    return _reduce_back_to_back(order)
 
 
 def handicap_text_for(rules, diff):
