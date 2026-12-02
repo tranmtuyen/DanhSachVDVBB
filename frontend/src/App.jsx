@@ -2672,7 +2672,7 @@ function TournamentsTab({
               key={t.id} tournament={t} data={data}
               expanded={expanded === t.id} onToggle={() => setExpanded(expanded === t.id ? null : t.id)}
               canEnterResults={canEnterResults} canEnterMatches={canEnterMatches} canManageMatches={canManageMatches}
-              canDeleteTournament={canDeleteTournament}
+              canDeleteTournament={canDeleteTournament} canManageTournaments={canCreate}
               onEditTournament={onEditTournament} onDeleteTournament={onDeleteTournament} onAddResult={onAddResult}
               onEditResult={onEditResult} onDeleteResult={onDeleteResult}
               onAddMatch={onAddMatch} onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch}
@@ -4876,6 +4876,7 @@ function TournamentManageModal({ tournament: t, data, perms, handlers, onClose }
 /* ---------- Thẻ giải đấu (gọn): thông tin + nút mở popup ---------- */
 function TournamentCard({
   tournament: t, data, expanded, onToggle, canEnterResults, canEnterMatches, canManageMatches, canDeleteTournament,
+  canManageTournaments,
   onEditTournament, onDeleteTournament, onAddResult, onEditResult, onDeleteResult, onAddMatch, onEditMatch, onDeleteMatch,
   onAddGroup, onUpdateGroup, onDeleteGroup, onGenerateBracket, onDeleteBracket, onRenameKnockoutRound,
   onSetSlotBye, onSetSlotMatch, onClearSlot,
@@ -4928,7 +4929,10 @@ function TournamentCard({
             {champions.length > 0 && <> · Vô địch: <b style={{ color: C.nameColor }}>{champions.join(", ")}</b></>}
           </div>
 
-          {!t.rating_finalized && (
+          {/* Ghi chú kỹ thuật về cơ chế "đóng băng điểm" — chỉ Quản trị viên/Quản lý giải đấu (người
+              thao tác "Chốt điểm giải đấu") mới cần thấy, các vai trò khác (Trọng tài, VĐV...) không
+              cần quan tâm tới chi tiết này. */}
+          {!t.rating_finalized && canManageTournaments && (
             <div style={{ fontSize: 12.5, color: C.muted, background: "#0052CC0D", border: "1px solid #0052CC33", borderRadius: 8, padding: "8px 12px" }}>
               Giải đang diễn ra: điểm Elo các VĐV tham gia giải này đang được <b>giữ nguyên (đóng băng)</b> ở
               mức lúc vào giải — mọi trận trong giải đều tính theo mức đó, chưa cộng/trừ vào điểm thật. Điểm
