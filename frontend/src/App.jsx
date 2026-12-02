@@ -1259,6 +1259,7 @@ export default function App() {
               canDrawGroups={role === "admin"} onDrawGroups={drawGroups} onUndoDraw={undoDraw} onRefreshData={refreshAll}
               onPrintGroupRecord={printGroupRecord} onScheduleGroup={scheduleGroup}
               canFinalizeRating={role === "admin"} onFinalizeRating={finalizeRating} onReopenRating={reopenRating}
+              onSelectPlayer={setSelectedPlayer}
             />
           )}
 
@@ -2580,7 +2581,7 @@ function TournamentsTab({
   onSetSlotBye, onSetSlotMatch, onClearSlot,
   onSetTournamentRegistration, onFetchWaitlist, onAddWaitlistEntry, onUpdateWaitlistEntry, onDeleteWaitlistEntry,
   canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onPrintGroupRecord, onScheduleGroup,
-  canFinalizeRating, onFinalizeRating, onReopenRating,
+  canFinalizeRating, onFinalizeRating, onReopenRating, onSelectPlayer,
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -2684,6 +2685,7 @@ function TournamentsTab({
               canDrawGroups={canDrawGroups} onDrawGroups={onDrawGroups} onUndoDraw={onUndoDraw} onRefreshData={onRefreshData}
               onPrintGroupRecord={onPrintGroupRecord} onScheduleGroup={onScheduleGroup}
               canFinalizeRating={canFinalizeRating} onFinalizeRating={onFinalizeRating} onReopenRating={onReopenRating}
+              onSelectPlayer={onSelectPlayer}
             />
           ))}
         </div>
@@ -4267,7 +4269,7 @@ function SeedGroupInput({ entry, onSave }) {
   );
 }
 
-function TournamentWaitlistModal({ tournament: t, players, canManage, onFetch, onAdd, onEdit, onDelete, onClose }) {
+function TournamentWaitlistModal({ tournament: t, players, canManage, onFetch, onAdd, onEdit, onDelete, onSelectPlayer, onClose }) {
   const [entries, setEntries] = useState(null);
   const [loadErr, setLoadErr] = useState("");
   const [addPlayerId, setAddPlayerId] = useState("");
@@ -4414,16 +4416,19 @@ function TournamentWaitlistModal({ tournament: t, players, canManage, onFetch, o
                           <td style={{ padding: "8px", fontSize: 13.5, minWidth: 200, overflowWrap: "anywhere" }}>
                             {isEditing ? (
                               <PlayerCombobox players={players} value={editPlayerId} onChange={setEditPlayerId} excludeIds={existingPlayerIds.filter((id) => id !== entry.player)} />
+                            ) : pl ? (
+                              // Bấm vào tên VĐV mở popup chi tiết — giống hệt cách bấm tên ở Bảng xếp hạng.
+                              <span
+                                onClick={() => onSelectPlayer(pl)}
+                                style={{ cursor: "pointer" }}
+                                title="Xem chi tiết VĐV"
+                              >
+                                <NameWithNickname name={pl.name} nickname={pl.nickname} />
+                                {" "}
+                                <span className="tabular" style={{ color: C.pillScoreText, fontWeight: 700 }}>{pl.rating} PTS</span>
+                              </span>
                             ) : (
-                              <>
-                                <NameWithNickname name={pl?.name || entry.player_name} nickname={pl?.nickname} />
-                                {pl && (
-                                  <>
-                                    {" "}
-                                    <span className="tabular" style={{ color: C.pillScoreText, fontWeight: 700 }}>{pl.rating} PTS</span>
-                                  </>
-                                )}
-                              </>
+                              <NameWithNickname name={entry.player_name} />
                             )}
                           </td>
                           <td style={{ padding: "8px", fontSize: 13 }}>
@@ -4876,7 +4881,7 @@ function TournamentCard({
   onSetSlotBye, onSetSlotMatch, onClearSlot,
   onSetTournamentRegistration, onFetchWaitlist, onAddWaitlistEntry, onUpdateWaitlistEntry, onDeleteWaitlistEntry,
   canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onPrintGroupRecord, onScheduleGroup,
-  canFinalizeRating, onFinalizeRating, onReopenRating,
+  canFinalizeRating, onFinalizeRating, onReopenRating, onSelectPlayer,
 }) {
   const [showManage, setShowManage] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
@@ -5018,6 +5023,7 @@ function TournamentCard({
         <TournamentWaitlistModal
           tournament={t} players={data.players} canManage={canEnterResults}
           onFetch={onFetchWaitlist} onAdd={onAddWaitlistEntry} onEdit={onUpdateWaitlistEntry} onDelete={onDeleteWaitlistEntry}
+          onSelectPlayer={onSelectPlayer}
           onClose={() => setShowWaitlist(false)}
         />
       )}
@@ -5344,7 +5350,10 @@ function FriendlyMatchesTab({ data, canManage, canAddMedia, canAddMatch, onAddMa
 function PlayerDetailModal({ onClose, children }) {
   return (
     <div
-      style={{ position: "fixed", inset: 0, background: "rgba(16,22,43,0.55)", display: "flex", alignItems: "flex-start", justifyContent: "center", zIndex: 50, padding: "5vh 16px", overflowY: "auto" }}
+      // z-index CAO NHẤT trong app: popup này có thể được mở CHỒNG LÊN TRÊN các popup khác (vd. bấm
+      // tên VĐV trong "Danh sách chờ" của giải đấu) — phải luôn nổi lên trên, không bị các popup
+      // khác (Quản lý giải đấu z=70, Danh sách chờ z=80...) đè lên.
+      style={{ position: "fixed", inset: 0, background: "rgba(16,22,43,0.55)", display: "flex", alignItems: "flex-start", justifyContent: "center", zIndex: 95, padding: "5vh 16px", overflowY: "auto" }}
       onClick={onClose}
     >
       <div
