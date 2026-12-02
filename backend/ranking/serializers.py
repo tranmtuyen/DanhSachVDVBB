@@ -139,7 +139,11 @@ class TournamentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Tournament
-        fields = ["id", "name", "type", "date", "date_to", "status", "registration_status"]
+        fields = [
+            "id", "name", "type", "date", "date_to", "status", "registration_status",
+            "rating_finalized", "rating_finalized_at",
+        ]
+        read_only_fields = ["rating_finalized", "rating_finalized_at"]
 
     def get_status(self, obj):
         return obj.computed_status

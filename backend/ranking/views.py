@@ -267,7 +267,10 @@ class TournamentViewSet(viewsets.ModelViewSet):
         # Xóa giải đấu / xóa sơ đồ đấu / đổi tên vòng đấu / bốc thăm chia bảng / xóa bốc thăm: chỉ
         # Quản trị viên (thao tác hoàn tác điểm hàng loạt, có thể ảnh hưởng dữ liệu đã nhập, hoặc —
         # với bốc thăm — theo đúng yêu cầu "chỉ quyền Quản trị"). Tạo sơ đồ: Admin/Quản lý giải.
-        if self.action in ("destroy", "delete_bracket", "rename_knockout_round", "draw_groups", "undo_draw"):
+        if self.action in (
+            "destroy", "delete_bracket", "rename_knockout_round", "draw_groups", "undo_draw",
+            "finalize_rating", "reopen_rating",
+        ):
             return [IsAdminOnly()]
         return [IsAdminOrManager()]
 
@@ -275,6 +278,28 @@ class TournamentViewSet(viewsets.ModelViewSet):
         tournament = self.get_object()
         services.delete_tournament(tournament)
         return Response(status=204)
+
+    @action(detail=True, methods=["post"], url_path="finalize-rating")
+    def finalize_rating(self, request, pk=None):
+        """"Chốt điểm giải đấu" (chỉ Quản trị viên) — xem services.finalize_tournament."""
+        tournament = self.get_object()
+        try:
+            count = services.finalize_tournament(tournament)
+        except ValueError as e:
+            raise ValidationError(str(e))
+        tournament.refresh_from_db()
+        return Response({"matches_applied": count, **TournamentSerializer(tournament).data})
+
+    @action(detail=True, methods=["post"], url_path="reopen-rating")
+    def reopen_rating(self, request, pk=None):
+        """"Mở lại giải" (hoàn tác chốt điểm, chỉ Quản trị viên) — xem services.reopen_tournament."""
+        tournament = self.get_object()
+        try:
+            services.reopen_tournament(tournament)
+        except ValueError as e:
+            raise ValidationError(str(e))
+        tournament.refresh_from_db()
+        return Response(TournamentSerializer(tournament).data)
 
     @action(detail=True, methods=["post"])
     def generate_bracket(self, request, pk=None):
@@ -488,7 +513,10 @@ class MatchViewSet(viewsets.ModelViewSet):
                 services.ensure_slot_editable(slot)
             except ValueError as e:
                 raise ValidationError(str(e))
-        services.delete_match(match)
+        try:
+            services.delete_match(match)
+        except ValueError as e:
+            raise ValidationError(str(e))
         return Response(status=204)
 
 
@@ -669,7 +697,10 @@ class GroupViewSet(viewsets.ModelViewSet):
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
 
     def destroy(self, request, *args, **kwargs):
-        services.delete_group(self.get_object())
+        try:
+            services.delete_group(self.get_object())
+        except ValueError as e:
+            raise ValidationError(str(e))
         return Response(status=204)
 
     def partial_update(self, request, *args, **kwargs):
@@ -684,7 +715,10 @@ class GroupViewSet(viewsets.ModelViewSet):
             group.refresh_from_db()
             new_ids = set(group.players.values_list("id", flat=True))
             if old_ids != new_ids:
-                services.clear_group_matches(group)
+                try:
+                    services.clear_group_matches(group)
+                except ValueError as e:
+                    raise ValidationError(str(e))
         return response
 
     @action(detail=True, methods=["post"])

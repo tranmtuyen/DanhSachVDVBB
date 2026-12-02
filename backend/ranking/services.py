@@ -14,8 +14,8 @@ import urllib.request
 
 from django.utils import timezone
 from .models import (
-    HandicapRule, KnockoutSlot, Match, MatchMedia, PointHistory, Tournament, TournamentGroup, TournamentResult,
-    TournamentWaitlist,
+    HandicapRule, KnockoutSlot, Match, MatchMedia, PointHistory, Tournament, TournamentGroup, TournamentPlayerRating,
+    TournamentResult, TournamentWaitlist,
 )
 
 
@@ -97,6 +97,16 @@ def compute_bonus(placement, loai_giai):
     return round(_bonus_base_map(cfg)[placement] * mult)
 
 
+def _get_or_create_snapshot_rating(tournament, player):
+    """Điểm "đóng băng" của `player` khi vào `tournament` — xem TournamentPlayerRating. Tạo mới (lấy
+    điểm SỐNG hiện tại của VĐV làm điểm khởi điểm) nếu đây là lần đầu VĐV này có trận đơn trong giải;
+    các lần sau trả về đúng con số đã chụp lần đầu, không đổi."""
+    snap, _created = TournamentPlayerRating.objects.get_or_create(
+        tournament=tournament, player=player, defaults={"rating_start": player.rating},
+    )
+    return snap.rating_start
+
+
 def _reason_prefix(tournament, loai, is_doubles):
     tran_word = "đôi" if is_doubles else "đấu"
     if tournament:
@@ -108,7 +118,14 @@ def record_match(*, tournament, mode="don", player_a, player_b, player_a2=None, 
                   sets_a=None, sets_b=None, date=None, status="completed", stage="", group=None,
                   handicap_a="", handicap_b=""):
     """Tạo 1 trận đấu (đơn hoặc đôi), tự tính điểm, cập nhật rating, ghi lịch sử điểm.
-    status="scheduled": trận sắp diễn ra, chưa có tỷ số, không tính điểm — chỉ ghi nhận lịch."""
+    status="scheduled": trận sắp diễn ra, chưa có tỷ số, không tính điểm — chỉ ghi nhận lịch.
+
+    Trận ĐƠN thuộc 1 giải đấu (tournament khác None): tính delta theo điểm "đóng băng" lúc VĐV vào
+    giải (_get_or_create_snapshot_rating), KHÔNG dùng điểm sống — và delta đó CHƯA được áp vào
+    Player.rating, chờ "Chốt điểm giải đấu" (xem finalize_tournament). Trận đôi và trận giao hữu
+    (không thuộc giải nào) không bị ảnh hưởng — vẫn áp ngay như cũ."""
+    if tournament and tournament.rating_finalized:
+        raise ValueError("Giải đấu này đã được chốt điểm — vui lòng \"Mở lại giải\" trước khi thêm/sửa trận đấu.")
     loai = tournament.type if tournament else Match.GIAO_HUU
     # Ngày diễn ra: nếu không chỉ định rõ, trận trong giải lấy theo "Từ ngày" của giải đấu (ngày diễn ra
     # giải) — KHÔNG lấy ngày hôm nay (đó là "ngày nhập", đã có sẵn ở Match.created_at, auto_now_add).
@@ -143,6 +160,10 @@ def record_match(*, tournament, mode="don", player_a, player_b, player_a2=None, 
 
     if is_doubles:
         delta_a, delta_b = 0, 0  # đánh đôi: không tính Elo
+    elif tournament:
+        r_a = _get_or_create_snapshot_rating(tournament, player_a)
+        r_b = _get_or_create_snapshot_rating(tournament, player_b)
+        delta_a, delta_b = compute_match_delta(r_a, r_b, winner_side, loai)
     else:
         delta_a, delta_b = compute_match_delta(player_a.rating, player_b.rating, winner_side, loai)
 
@@ -156,6 +177,9 @@ def record_match(*, tournament, mode="don", player_a, player_b, player_a2=None, 
         handicap_a=handicap_a or "", handicap_b=handicap_b or "",
     )
 
+    if tournament and not is_doubles:
+        # Giải chưa chốt điểm: delta đã tính sẵn (hiện trong biên bản) nhưng chưa áp vào Player.rating.
+        return match
     _apply_and_log(match, is_doubles=is_doubles)
     return match
 
@@ -191,8 +215,10 @@ def _apply_and_log(match, is_doubles):
     apply_team(team_b, team_a, match.delta_b, "B")
 
 
-def _revert(match):
-    """Hoàn tác ảnh hưởng điểm của 1 trận đấu lên tất cả VĐV liên quan, xoá lịch sử điểm cũ."""
+def _apply_rating_delta_revert(match):
+    """Hoàn tác KHÔNG ĐIỀU KIỆN ảnh hưởng điểm của 1 trận đấu lên tất cả VĐV liên quan (trừ ngược
+    delta_a/delta_b đã cộng), xoá lịch sử điểm cũ. Chỉ gọi khi CHẮC CHẮN delta đã từng được áp vào
+    Player.rating — xem _revert (có điều kiện) và reopen_tournament (luôn áp dụng)."""
     is_doubles = match.mode == "doi"
     team_a = [match.player_a, match.player_a2] if is_doubles else [match.player_a]
     team_b = [match.player_b, match.player_b2] if is_doubles else [match.player_b]
@@ -205,8 +231,24 @@ def _revert(match):
     match.history_entries.all().delete()
 
 
+def _revert(match):
+    """Hoàn tác ảnh hưởng điểm của 1 trận đấu lên tất cả VĐV liên quan, xoá lịch sử điểm cũ.
+    Trận ĐƠN thuộc 1 giải CHƯA chốt điểm: delta chưa từng được áp vào Player.rating (đang "đóng băng"
+    chờ chốt điểm — xem record_match/finalize_tournament) nên không có gì để hoàn tác, chỉ cần xoá
+    trận là đủ (không được trừ nhầm!). Trận đôi và trận giao hữu/trận đã chốt điểm: hoàn tác như cũ."""
+    is_doubles = match.mode == "doi"
+    tournament = match.tournament
+    applied = is_doubles or not tournament or tournament.rating_finalized
+    if not applied:
+        return
+    _apply_rating_delta_revert(match)
+
+
 def delete_match(match):
-    """Xóa trận đấu, hoàn tác điểm cho toàn bộ VĐV liên quan (cả đơn lẫn đôi)."""
+    """Xóa trận đấu, hoàn tác điểm cho toàn bộ VĐV liên quan (cả đơn lẫn đôi) — nếu điểm trận này đã
+    từng được áp (xem _revert). Chặn nếu giải đã chốt điểm (phải "Mở lại giải" trước)."""
+    if match.tournament and match.tournament.rating_finalized:
+        raise ValueError("Giải đấu này đã được chốt điểm — vui lòng \"Mở lại giải\" trước khi xoá trận đấu.")
     _revert(match)
     match.delete()
 
@@ -235,6 +277,9 @@ def edit_match(match, *, player_a, player_b, player_a2=None, player_b2=None, set
     """Sửa lại 1 trận đã có: hoàn tác ảnh hưởng cũ (nếu đã tính điểm), tính lại theo thông tin mới.
     Nếu chưa nhập tỷ số (sets_a/sets_b rỗng): trận vẫn ở trạng thái "Sắp diễn ra", không tính điểm.
     Nếu nhập tỷ số (lần đầu hoặc sửa lại): tính điểm và chuyển trạng thái "Đã kết thúc"."""
+    tournament = match.tournament
+    if tournament and tournament.rating_finalized:
+        raise ValueError("Giải đấu này đã được chốt điểm — vui lòng \"Mở lại giải\" trước khi sửa trận đấu.")
     is_doubles = match.mode == "doi"
     if is_doubles and (not player_a2 or not player_b2):
         raise ValueError("Đánh đôi cần đủ 2 VĐV mỗi đội")
@@ -277,6 +322,10 @@ def edit_match(match, *, player_a, player_b, player_a2=None, player_b2=None, set
     winner_side = "A" if sets_a > sets_b else "B"
     if is_doubles:
         delta_a, delta_b = 0, 0
+    elif tournament:
+        r_a = _get_or_create_snapshot_rating(tournament, player_a)
+        r_b = _get_or_create_snapshot_rating(tournament, player_b)
+        delta_a, delta_b = compute_match_delta(r_a, r_b, winner_side, match.type)
     else:
         delta_a, delta_b = compute_match_delta(player_a.rating, player_b.rating, winner_side, match.type)
 
@@ -288,6 +337,8 @@ def edit_match(match, *, player_a, player_b, player_a2=None, player_b2=None, set
     match.status = "completed"
     match.save()
 
+    if tournament and not is_doubles:
+        return match
     _apply_and_log(match, is_doubles=is_doubles)
     return match
 
@@ -458,7 +509,10 @@ def delete_result(result):
 def clear_group_matches(group):
     """Xóa TOÀN BỘ trận vòng bảng thuộc 1 bảng đấu (mọi trạng thái, kể cả đã có kết quả), hoàn tác
     điểm Elo cho các trận đã hoàn thành. Dùng khi: (a) "Xếp trận đấu" ghi đè lịch cũ, (b) danh sách
-    VĐV trong bảng thay đổi (thêm/gỡ VĐV) làm lịch đã xếp theo vị trí không còn hợp lệ, (c) xóa cả bảng."""
+    VĐV trong bảng thay đổi (thêm/gỡ VĐV) làm lịch đã xếp theo vị trí không còn hợp lệ, (c) xóa cả bảng.
+    Chặn nếu giải đã chốt điểm (phải "Mở lại giải" trước — xem reopen_tournament)."""
+    if group.tournament.rating_finalized:
+        raise ValueError("Giải đấu này đã được chốt điểm — vui lòng \"Mở lại giải\" trước khi thay đổi vòng bảng.")
     for m in Match.objects.filter(group=group):
         _revert(m)
         m.delete()
@@ -499,6 +553,41 @@ def schedule_group_round_robin(group):
         )
         created.append(m)
     return created
+
+
+def finalize_tournament(tournament):
+    """"Chốt điểm giải đấu": áp dụng 1 LẦN DUY NHẤT toàn bộ điểm Elo các trận ĐƠN đã hoàn thành của
+    giải (vòng bảng lẫn vòng loại trực tiếp) vào Player.rating thật + ghi PointHistory chính thức.
+    Trước khi chốt, delta mỗi trận đã được tính sẵn theo điểm "đóng băng" lúc VĐV vào giải (xem
+    record_match/_get_or_create_snapshot_rating) — không phụ thuộc thứ tự áp dụng ở đây, chỉ áp theo
+    (date, id) tăng dần cho PointHistory before/after đọc có mạch lạc. Raise nếu giải đã chốt rồi."""
+    if tournament.rating_finalized:
+        raise ValueError("Giải đấu này đã được chốt điểm rồi.")
+    matches = list(
+        Match.objects.filter(tournament=tournament, status="completed", mode="don").order_by("date", "id")
+    )
+    for m in matches:
+        _apply_and_log(m, is_doubles=False)
+    tournament.rating_finalized = True
+    tournament.rating_finalized_at = timezone.now()
+    tournament.save(update_fields=["rating_finalized", "rating_finalized_at"])
+    return len(matches)
+
+
+def reopen_tournament(tournament):
+    """"Mở lại giải" (hoàn tác chốt điểm): hoàn tác toàn bộ điểm Elo trận đơn vừa áp ở lần chốt trước,
+    xoá lịch sử điểm chính thức, đưa giải về trạng thái "đang diễn ra" (điểm các VĐV lại "đóng băng"
+    như cũ — không đổi gì tới khi chốt lại) để Admin sửa trận đấu nếu cần, rồi chốt lại sau. Điểm
+    "khởi điểm" (TournamentPlayerRating) KHÔNG bị xoá/đổi khi mở lại — vẫn giữ nguyên như lúc VĐV lần
+    đầu vào giải. Raise nếu giải chưa từng chốt điểm."""
+    if not tournament.rating_finalized:
+        raise ValueError("Giải đấu này chưa được chốt điểm.")
+    matches = Match.objects.filter(tournament=tournament, status="completed", mode="don")
+    for m in matches:
+        _apply_rating_delta_revert(m)
+    tournament.rating_finalized = False
+    tournament.rating_finalized_at = None
+    tournament.save(update_fields=["rating_finalized", "rating_finalized_at"])
 
 
 def delete_tournament(tournament):

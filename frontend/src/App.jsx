@@ -809,6 +809,16 @@ export default function App() {
     await apiPostNoContent(`/groups/${groupId}/schedule/`);
     await refreshAll();
   }
+  // "Chốt điểm giải đấu": áp 1 lần toàn bộ điểm Elo các trận đơn đã hoàn thành vào điểm thật của VĐV.
+  async function finalizeRating(tournamentId) {
+    await apiPostJSON(`/tournaments/${tournamentId}/finalize-rating/`, {});
+    await refreshAll();
+  }
+  // "Mở lại giải": hoàn tác điểm vừa chốt, cho sửa trận đấu lại, điểm VĐV về đúng điểm khởi điểm cũ.
+  async function reopenRating(tournamentId) {
+    await apiPostJSON(`/tournaments/${tournamentId}/reopen-rating/`, {});
+    await refreshAll();
+  }
   async function editTournament(tid, { name, type, date, dateTo }) {
     // Trạng thái giải đấu luôn TỰ TÍNH từ Từ ngày/Đến ngày (xem Tournament.computed_status ở
     // backend) — không còn nút đóng giải thủ công nữa; Quản trị viên chỉnh ngày diễn ra ở đây thì
@@ -1245,6 +1255,7 @@ export default function App() {
               onUpdateWaitlistEntry={updateWaitlistEntry} onDeleteWaitlistEntry={deleteWaitlistEntry}
               canDrawGroups={role === "admin"} onDrawGroups={drawGroups} onUndoDraw={undoDraw} onRefreshData={refreshAll}
               onPrintGroupRecord={printGroupRecord} onScheduleGroup={scheduleGroup}
+              canFinalizeRating={role === "admin"} onFinalizeRating={finalizeRating} onReopenRating={reopenRating}
             />
           )}
 
@@ -2562,6 +2573,7 @@ function TournamentsTab({
   onSetSlotBye, onSetSlotMatch, onClearSlot,
   onSetTournamentRegistration, onFetchWaitlist, onAddWaitlistEntry, onUpdateWaitlistEntry, onDeleteWaitlistEntry,
   canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onPrintGroupRecord, onScheduleGroup,
+  canFinalizeRating, onFinalizeRating, onReopenRating,
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -2664,6 +2676,7 @@ function TournamentsTab({
               onUpdateWaitlistEntry={onUpdateWaitlistEntry} onDeleteWaitlistEntry={onDeleteWaitlistEntry}
               canDrawGroups={canDrawGroups} onDrawGroups={onDrawGroups} onUndoDraw={onUndoDraw} onRefreshData={onRefreshData}
               onPrintGroupRecord={onPrintGroupRecord} onScheduleGroup={onScheduleGroup}
+              canFinalizeRating={canFinalizeRating} onFinalizeRating={onFinalizeRating} onReopenRating={onReopenRating}
             />
           ))}
         </div>
@@ -4751,7 +4764,9 @@ function FriendlyConfirmModal({ match: m, players, onConfirm, onReject, onClose 
 /* ---------- Popup "Quản lý giải đấu" ---------- */
 function TournamentManageModal({ tournament: t, data, perms, handlers, onClose }) {
   const [tab, setTab] = useState("groups");
-  const isOpen = t.status !== "da_ket_thuc";
+  // Giải đã "Chốt điểm" (xem TournamentCard) coi như đóng luôn, dù chưa qua "Đến ngày" — phải
+  // "Mở lại giải" mới sửa/thêm trận hay đổi danh sách VĐV trong bảng được (xem services.py).
+  const isOpen = t.status !== "da_ket_thuc" && !t.rating_finalized;
   const statusMeta = tournamentStatusMeta(t);
   const tabs = [
     { id: "groups", label: "Bảng đấu" },
@@ -4795,7 +4810,11 @@ function TournamentManageModal({ tournament: t, data, perms, handlers, onClose }
         </div>
 
         {!isOpen && perms.canEnterMatches && (
-          <div style={{ fontSize: 12.5, color: C.muted }}>Giải đấu đã kết thúc — không thể nhập thêm trận mới (vẫn có thể xem/sửa các trận đã có).</div>
+          <div style={{ fontSize: 12.5, color: C.muted }}>
+            {t.rating_finalized
+              ? "Giải đấu đã chốt điểm — không thể thêm/sửa trận đấu hay đổi danh sách VĐV trong bảng. Bấm \"Mở lại giải\" ở ngoài danh sách giải đấu nếu cần sửa."
+              : "Giải đấu đã kết thúc — không thể nhập thêm trận mới (vẫn có thể xem/sửa các trận đã có)."}
+          </div>
         )}
 
         {tab === "groups" && (
@@ -4832,10 +4851,13 @@ function TournamentCard({
   onSetSlotBye, onSetSlotMatch, onClearSlot,
   onSetTournamentRegistration, onFetchWaitlist, onAddWaitlistEntry, onUpdateWaitlistEntry, onDeleteWaitlistEntry,
   canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onPrintGroupRecord, onScheduleGroup,
+  canFinalizeRating, onFinalizeRating, onReopenRating,
 }) {
   const [showManage, setShowManage] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [showWaitlist, setShowWaitlist] = useState(false);
+  const [ratingBusy, setRatingBusy] = useState(false);
+  const [ratingError, setRatingError] = useState("");
   const matches = data.matches.filter((m) => m.tournament === t.id);
   const results = data.results.filter((r) => r.tournament === t.id);
   const groups = (data.groups || []).filter((g) => g.tournament === t.id);
@@ -4859,6 +4881,11 @@ function TournamentCard({
             <span style={{ fontSize: 11.5, fontWeight: 700, padding: "2px 8px", borderRadius: 999, background: t.registration_status === "mo_dang_ky" ? "#1E8E5222" : "#6B728022", color: t.registration_status === "mo_dang_ky" ? "#1E8E52" : "#6B7280" }}>
               {t.registration_status === "mo_dang_ky" ? "Mở đăng ký" : "Đóng đăng ký"}
             </span>
+            {t.rating_finalized && (
+              <span style={{ fontSize: 11.5, fontWeight: 700, padding: "2px 8px", borderRadius: 999, background: "#0052CC22", color: "#0052CC" }} title="Điểm Elo của giải đã được áp dụng chính thức — VĐV không còn hiển thị điểm 'đóng băng' lúc vào giải nữa.">
+                🔒 Đã chốt điểm
+              </span>
+            )}
           </div>
         </div>
         <span style={{ color: C.muted, fontSize: 13 }}>{expanded ? "Thu gọn ▲" : "Chi tiết ▼"}</span>
@@ -4871,9 +4898,57 @@ function TournamentCard({
             {champions.length > 0 && <> · Vô địch: <b style={{ color: C.nameColor }}>{champions.join(", ")}</b></>}
           </div>
 
+          {!t.rating_finalized && (
+            <div style={{ fontSize: 12.5, color: C.muted, background: "#0052CC0D", border: "1px solid #0052CC33", borderRadius: 8, padding: "8px 12px" }}>
+              Giải đang diễn ra: điểm Elo các VĐV tham gia giải này đang được <b>giữ nguyên (đóng băng)</b> ở
+              mức lúc vào giải — mọi trận trong giải đều tính theo mức đó, chưa cộng/trừ vào điểm thật. Điểm
+              chỉ thật sự thay đổi khi bấm <b>"Chốt điểm giải đấu"</b> bên dưới (sau khi đã nhập xong toàn bộ
+              trận đấu).
+            </div>
+          )}
+          {ratingError && (
+            <div style={{ fontSize: 12.5, color: C.bad, background: "#FBEAE7", border: `1px solid ${C.bad}33`, borderRadius: 8, padding: "8px 12px" }}>
+              {ratingError}
+            </div>
+          )}
+
           <div className="flex gap-2" style={{ flexWrap: "wrap" }}>
             <button style={btnPrimary} onClick={() => setShowManage(true)}>{canManage ? "Quản lý giải đấu" : "Xem chi tiết giải"}</button>
             <button style={btnGhost} onClick={() => setShowWaitlist(true)}>Danh sách chờ</button>
+            {canFinalizeRating && !t.rating_finalized && (
+              <button
+                style={btnGhost}
+                disabled={ratingBusy}
+                onClick={async () => {
+                  if (!window.confirm(
+                    `Chốt điểm giải "${t.name}"?\n\nToàn bộ điểm Elo các trận đơn đã nhập (vòng bảng + vòng loại trực tiếp, nếu có) sẽ được cộng/trừ 1 LẦN vào điểm thật của VĐV. Sau khi chốt, phải bấm "Mở lại giải" mới sửa được trận đấu.`
+                  )) return;
+                  setRatingBusy(true); setRatingError("");
+                  try { await onFinalizeRating(t.id); }
+                  catch (e) { setRatingError(e?.message || "Không chốt được điểm giải đấu."); }
+                  finally { setRatingBusy(false); }
+                }}
+              >
+                🔒 Chốt điểm giải đấu
+              </button>
+            )}
+            {canFinalizeRating && t.rating_finalized && (
+              <button
+                style={{ ...btnGhost, color: C.bad, borderColor: C.bad + "55" }}
+                disabled={ratingBusy}
+                onClick={async () => {
+                  if (!window.confirm(
+                    `Mở lại giải "${t.name}"?\n\nĐiểm Elo vừa chốt sẽ được hoàn tác, đưa VĐV về đúng điểm lúc vào giải — cho tới khi chốt lại. Dùng khi cần sửa 1 trận đấu đã nhập sai sau khi chốt.`
+                  )) return;
+                  setRatingBusy(true); setRatingError("");
+                  try { await onReopenRating(t.id); }
+                  catch (e) { setRatingError(e?.message || "Không mở lại được giải đấu."); }
+                  finally { setRatingBusy(false); }
+                }}
+              >
+                🔓 Mở lại giải
+              </button>
+            )}
             {canEnterResults && (
               <button
                 style={btnGhost}

@@ -103,6 +103,14 @@ class Tournament(models.Model):
         "Đăng ký thi đấu", max_length=20, choices=REGISTRATION_STATUS_CHOICES, default=MO_DANG_KY
     )
 
+    # "Chốt điểm giải đấu" (services.finalize_tournament/reopen_tournament) — ĐỘC LẬP với computed_status
+    # (tự tính theo ngày): trong lúc giải đang diễn ra (rating_finalized=False), điểm Elo từng trận ĐƠN
+    # được tính dựa trên điểm "đóng băng" lúc VĐV vào giải (xem TournamentPlayerRating) và CHƯA áp vào
+    # Player.rating — tất cả dồn lại, áp 1 LẦN DUY NHẤT khi Admin bấm "Chốt điểm giải đấu". Trước khi
+    # chốt lần đầu, giá trị này luôn False kể cả khi computed_status đã là "da_ket_thuc" (quá ngày).
+    rating_finalized = models.BooleanField("Đã chốt điểm", default=False)
+    rating_finalized_at = models.DateTimeField("Thời điểm chốt điểm", null=True, blank=True)
+
     @property
     def effective_date_to(self):
         return self.date_to or self.date
@@ -183,6 +191,26 @@ class TournamentWaitlist(models.Model):
 
     def __str__(self):
         return f"{self.tournament} — {self.player} ({self.get_status_display()})"
+
+
+class TournamentPlayerRating(models.Model):
+    """Điểm "đóng băng" của 1 VĐV khi bắt đầu tham gia 1 giải — chụp lại NGAY LẦN ĐẦU VĐV có trận đấu
+    ĐƠN trong giải này (xem services._get_or_create_snapshot_rating). Toàn bộ trận đấu đơn trong giải
+    (vòng bảng lẫn vòng loại trực tiếp) đều tính điểm Elo dựa trên con số này — không đổi suốt giải dù
+    trận trước/sau trong CÙNG giải kết quả ra sao. Điểm thật (Player.rating) chỉ được cập nhật 1 LẦN
+    khi giải "Chốt điểm" (xem Tournament.rating_finalized, services.finalize_tournament)."""
+    tournament = models.ForeignKey(Tournament, verbose_name="Giải đấu", on_delete=models.CASCADE, related_name="player_snapshots")
+    player = models.ForeignKey(Player, verbose_name="VĐV", on_delete=models.CASCADE, related_name="tournament_snapshots")
+    rating_start = models.IntegerField("Điểm khởi điểm khi vào giải")
+    created_at = models.DateTimeField("Thời điểm chụp", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Điểm khởi điểm trong giải"
+        verbose_name_plural = "Điểm khởi điểm trong giải"
+        unique_together = ("tournament", "player")
+
+    def __str__(self):
+        return f"{self.tournament} — {self.player}: {self.rating_start}"
 
 
 class Match(models.Model):
