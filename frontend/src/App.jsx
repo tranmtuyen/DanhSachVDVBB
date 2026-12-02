@@ -4134,7 +4134,12 @@ function KnockoutPanel({
 }
 
 /* ---------- Tab "Thành tích" (đã chuyển từ thẻ giải đấu vào popup) ---------- */
-function TournamentResultsPanel({ tournament: t, data, canEnterResults, onAddResult, onEditResult, onDeleteResult }) {
+// canEnterResults: được Sửa/Xóa thành tích ĐÃ LƯU (chỉ phụ thuộc quyền + giải đã chốt điểm hay chưa —
+// KHÔNG phụ thuộc đã quá ngày hay chưa, giống hệt cách Sửa/Xóa trận đấu hoạt động — xem backend
+// edit_result/delete_result chỉ chặn theo tournament.rating_finalized).
+// canAddResults: được THÊM thành tích mới (thêm điều kiện isOpen — giải quá ngày/đã chốt thì không
+// thêm mới được nữa, giống cách thêm trận đấu mới cũng bị khóa khi giải đã quá ngày).
+function TournamentResultsPanel({ tournament: t, data, canEnterResults, canAddResults, onAddResult, onEditResult, onDeleteResult }) {
   // Sắp xếp theo thứ tự Vô địch - Á quân - Hạng Ba - Tứ kết... (không phải theo thứ tự nhập liệu).
   const results = data.results
     .filter((r) => r.tournament === t.id)
@@ -4148,9 +4153,10 @@ function TournamentResultsPanel({ tournament: t, data, canEnterResults, onAddRes
   const [placement, setPlacement] = useState("vo_dich");
   const [playerId, setPlayerId] = useState("");
   const [teammateIds, setTeammateIds] = useState([]);
+  const [saveOnly, setSaveOnly] = useState(false); // mặc định KHÔNG tích = có tính điểm thưởng
   const [resultError, setResultError] = useState("");
 
-  async function submitResult(saveOnly) {
+  async function submitResult() {
     setResultError("");
     if (!playerId) return;
     const cleanTeammates = teammateIds.map(Number).filter(Boolean);
@@ -4158,7 +4164,7 @@ function TournamentResultsPanel({ tournament: t, data, canEnterResults, onAddRes
     if (contentType === "dong_doi" && cleanTeammates.length < 1) { setResultError("Nội dung Đồng đội cần ít nhất 1 đồng đội."); return; }
     try {
       await onAddResult({ tournamentId: t.id, contentType, playerId: Number(playerId), teammateIds: cleanTeammates, placement, saveOnly });
-      setPlayerId(""); setTeammateIds([]);
+      setPlayerId(""); setTeammateIds([]); setSaveOnly(false);
     } catch (err) {
       setResultError(err.message || "Có lỗi khi lưu thành tích.");
     }
@@ -4181,7 +4187,7 @@ function TournamentResultsPanel({ tournament: t, data, canEnterResults, onAddRes
         </div>
       )}
 
-      {canEnterResults && (
+      {canAddResults && (
         <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14, padding: 16 }} className="flex flex-col gap-2">
           <div style={{ fontSize: 12.5, fontWeight: 700, color: C.muted }}>Thêm thành tích</div>
           <div className="flex gap-2">
@@ -4207,14 +4213,19 @@ function TournamentResultsPanel({ tournament: t, data, canEnterResults, onAddRes
           {contentType !== "don" && (
             <TeammatesPicker contentType={contentType} players={data.players} mainPlayerId={playerId} teammateIds={teammateIds} setTeammateIds={setTeammateIds} />
           )}
+          <label className="flex items-center gap-1.5" style={{ fontSize: 13 }}>
+            <input type="checkbox" checked={saveOnly} onChange={(e) => setSaveOnly(e.target.checked)} />
+            Chỉ lưu, không tính thưởng
+          </label>
           {resultError && <div style={{ color: C.bad, fontSize: 13 }}>{resultError}</div>}
           <div className="flex gap-2" style={{ flexWrap: "wrap" }}>
-            <button type="button" style={btnPrimary} onClick={() => submitResult(false)}>+ Tính điểm thưởng</button>
-            <button type="button" style={btnGhost} onClick={() => submitResult(true)}>Chỉ lưu, không tính thưởng</button>
+            <button type="button" style={btnPrimary} onClick={submitResult}>Lưu lại</button>
           </div>
-          <div style={{ fontSize: 11.5, color: C.muted }}>
-            Điểm thưởng chỉ hiện "Dự kiến" cho tới khi bấm <b>"Chốt điểm giải đấu"</b> — lúc đó mới thật sự cộng vào điểm VĐV.
-          </div>
+          {!saveOnly && (
+            <div style={{ fontSize: 11.5, color: C.muted }}>
+              Điểm thưởng chỉ hiện "Dự kiến" cho tới khi bấm <b>"Chốt điểm giải đấu"</b> — lúc đó mới thật sự cộng vào điểm VĐV.
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -4808,7 +4819,7 @@ function TournamentManageModal({ tournament: t, data, perms, handlers, onClose }
         {/* Thành tích hiển thị CỐ ĐỊNH ngay dưới thông tin giải (không còn là tab riêng) — chỉ hiện
            với khách/VĐV xem khi đã có thành tích; với Admin/Quản lý giải thì luôn hiện để nhập liệu. */}
         <TournamentResultsPanel
-          tournament={t} data={data} canEnterResults={perms.canEnterResults && isOpen}
+          tournament={t} data={data} canEnterResults={perms.canEnterResults} canAddResults={perms.canEnterResults && isOpen}
           onAddResult={handlers.onAddResult} onEditResult={handlers.onEditResult} onDeleteResult={handlers.onDeleteResult}
         />
 
