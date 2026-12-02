@@ -295,7 +295,7 @@ class ResultSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = TournamentResult
-        fields = ["id", "tournament", "content_type", "player", "teammates", "placement", "bonus", "bonus_applied"]
+        fields = ["id", "tournament", "content_type", "player", "teammates", "placement", "apply_bonus", "bonus", "bonus_applied"]
         read_only_fields = ["bonus", "bonus_applied"]
 
 

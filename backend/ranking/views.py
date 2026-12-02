@@ -284,11 +284,11 @@ class TournamentViewSet(viewsets.ModelViewSet):
         """"Chốt điểm giải đấu" (chỉ Quản trị viên) — xem services.finalize_tournament."""
         tournament = self.get_object()
         try:
-            count = services.finalize_tournament(tournament)
+            summary = services.finalize_tournament(tournament)
         except ValueError as e:
             raise ValidationError(str(e))
         tournament.refresh_from_db()
-        return Response({"matches_applied": count, **TournamentSerializer(tournament).data})
+        return Response({**summary, **TournamentSerializer(tournament).data})
 
     @action(detail=True, methods=["post"], url_path="reopen-rating")
     def reopen_rating(self, request, pk=None):
@@ -648,18 +648,11 @@ class ResultViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
         try:
-            if d["save_only"]:
-                result = services.save_result_only(
-                    tournament=d["tournament"], content_type=d["content_type"],
-                    player=d["player"], teammates=d["teammates"], placement=d["placement"],
-                )
-            else:
-                result = services.record_result(
-                    tournament=d["tournament"], content_type=d["content_type"],
-                    player=d["player"], teammates=d["teammates"], placement=d["placement"],
-                )
-                if result is None:
-                    raise ValidationError("Giải giao hữu không áp dụng điểm thưởng thành tích.")
+            result = services.enter_result(
+                tournament=d["tournament"], content_type=d["content_type"],
+                player=d["player"], teammates=d["teammates"], placement=d["placement"],
+                apply_bonus=not d["save_only"],
+            )
         except ValueError as e:
             raise ValidationError(str(e))
         return Response(ResultSerializer(result).data, status=201)
@@ -669,7 +662,7 @@ class ResultViewSet(viewsets.ModelViewSet):
         serializer = ResultUpdateSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
-        apply_bonus = (not d["save_only"]) if "save_only" in d else result.bonus_applied
+        apply_bonus = (not d["save_only"]) if "save_only" in d else result.apply_bonus
         try:
             result = services.edit_result(
                 result,
@@ -685,7 +678,10 @@ class ResultViewSet(viewsets.ModelViewSet):
 
     def destroy(self, request, *args, **kwargs):
         result = self.get_object()
-        services.delete_result(result)
+        try:
+            services.delete_result(result)
+        except ValueError as e:
+            raise ValidationError(str(e))
         return Response(status=204)
 
 

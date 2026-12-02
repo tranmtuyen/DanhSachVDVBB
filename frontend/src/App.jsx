@@ -289,7 +289,10 @@ async function apiForm(path, method, formData) {
 }
 async function apiDelete(path) {
   const res = await fetch(`${API}${path}`, { method: "DELETE", headers: authHeaders() });
-  if (!res.ok) throw new Error(`DELETE ${path} thất bại (${res.status})`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(errMessage(err, `DELETE ${path} thất bại (${res.status})`));
+  }
 }
 // POST không cần đọc lại JSON trả về (action trả 204, VD xóa sơ đồ đấu) — vẫn đọc lỗi JSON nếu có.
 async function apiPostNoContent(path, body) {
@@ -1613,10 +1616,14 @@ function AchievementRow({ result: r, tournament, otherNames, isLast }) {
           </div>
         )}
       </div>
-      {r.bonus_applied ? (
+      {!r.apply_bonus ? (
+        <span style={{ color: C.muted, fontSize: 12, flexShrink: 0 }}>Không cộng điểm</span>
+      ) : r.bonus_applied ? (
         <span className="tabular" style={{ color: "#1E8E52", fontWeight: 700, fontSize: 12.5, flexShrink: 0 }}>+{r.bonus}</span>
       ) : (
-        <span style={{ color: C.muted, fontSize: 12, flexShrink: 0 }}>Không cộng điểm</span>
+        <span className="tabular" style={{ color: "#B8860B", fontWeight: 600, fontSize: 12, flexShrink: 0 }} title="Giải chưa chốt điểm — số điểm này chỉ là dự kiến.">
+          Dự kiến +{r.bonus}
+        </span>
       )}
     </div>
   );
@@ -2737,7 +2744,7 @@ function ResultRow({ result: r, players, canManage, onEdit, onDelete }) {
   const [playerId, setPlayerId] = useState(r.player);
   const [teammateIds, setTeammateIds] = useState((r.teammates || []).map(String));
   const [placement, setPlacement] = useState(r.placement);
-  const [applyBonus, setApplyBonus] = useState(r.bonus_applied);
+  const [applyBonus, setApplyBonus] = useState(r.apply_bonus);
   const [error, setError] = useState("");
 
   const p = players.find((pl) => pl.id === r.player);
@@ -2788,7 +2795,7 @@ function ResultRow({ result: r, players, canManage, onEdit, onDelete }) {
         <TeammatesPicker contentType={contentType} players={players} mainPlayerId={playerId} teammateIds={teammateIds} setTeammateIds={setTeammateIds} />
         <label className="flex items-center gap-1.5" style={{ fontSize: 13 }}>
           <input type="checkbox" checked={applyBonus} onChange={(e) => setApplyBonus(e.target.checked)} />
-          Cộng điểm thưởng cho VĐV/đồng đội
+          Tính điểm thưởng cho VĐV/đồng đội (sẽ cộng khi bấm "Chốt điểm giải đấu")
         </label>
         {error && <div style={{ color: C.bad, fontSize: 12.5 }}>{error}</div>}
         <div className="flex gap-2">
@@ -2808,10 +2815,14 @@ function ResultRow({ result: r, players, canManage, onEdit, onDelete }) {
         <span>{PLACEMENT_ICON[r.placement] ? `${PLACEMENT_ICON[r.placement]} ` : ""}{BONUS_LABEL[r.placement]} — {p?.name}{teamNames.length ? ` & ${teamNames.join(" & ")}` : ""}</span>
       </div>
       <div className="flex items-center gap-2">
-        {r.bonus_applied ? (
+        {!r.apply_bonus ? (
+          <span style={{ color: C.muted, fontSize: 12 }}>Chỉ lưu, không cộng điểm</span>
+        ) : r.bonus_applied ? (
           <span className="tabular" style={{ color: "#1E8E52", fontWeight: 700, fontSize: 12.5 }}>+{r.bonus}/người</span>
         ) : (
-          <span style={{ color: C.muted, fontSize: 12 }}>Chỉ lưu, không cộng điểm</span>
+          <span className="tabular" style={{ color: "#B8860B", fontWeight: 600, fontSize: 12 }} title="Giải chưa chốt điểm — số điểm này chỉ là dự kiến, bấm &quot;Chốt điểm giải đấu&quot; để cộng thật.">
+            Dự kiến +{r.bonus}/người (chờ chốt điểm)
+          </span>
         )}
         {canManage && (
           <div className="flex gap-1">
@@ -4198,8 +4209,11 @@ function TournamentResultsPanel({ tournament: t, data, canEnterResults, onAddRes
           )}
           {resultError && <div style={{ color: C.bad, fontSize: 13 }}>{resultError}</div>}
           <div className="flex gap-2" style={{ flexWrap: "wrap" }}>
-            <button type="button" style={btnPrimary} onClick={() => submitResult(false)}>+ Cộng điểm thưởng</button>
-            <button type="button" style={btnGhost} onClick={() => submitResult(true)}>Lưu thành tích</button>
+            <button type="button" style={btnPrimary} onClick={() => submitResult(false)}>+ Tính điểm thưởng</button>
+            <button type="button" style={btnGhost} onClick={() => submitResult(true)}>Chỉ lưu, không tính thưởng</button>
+          </div>
+          <div style={{ fontSize: 11.5, color: C.muted }}>
+            Điểm thưởng chỉ hiện "Dự kiến" cho tới khi bấm <b>"Chốt điểm giải đấu"</b> — lúc đó mới thật sự cộng vào điểm VĐV.
           </div>
         </div>
       )}
@@ -4794,7 +4808,7 @@ function TournamentManageModal({ tournament: t, data, perms, handlers, onClose }
         {/* Thành tích hiển thị CỐ ĐỊNH ngay dưới thông tin giải (không còn là tab riêng) — chỉ hiện
            với khách/VĐV xem khi đã có thành tích; với Admin/Quản lý giải thì luôn hiện để nhập liệu. */}
         <TournamentResultsPanel
-          tournament={t} data={data} canEnterResults={perms.canEnterResults}
+          tournament={t} data={data} canEnterResults={perms.canEnterResults && isOpen}
           onAddResult={handlers.onAddResult} onEditResult={handlers.onEditResult} onDeleteResult={handlers.onDeleteResult}
         />
 
@@ -4812,7 +4826,7 @@ function TournamentManageModal({ tournament: t, data, perms, handlers, onClose }
         {!isOpen && perms.canEnterMatches && (
           <div style={{ fontSize: 12.5, color: C.muted }}>
             {t.rating_finalized
-              ? "Giải đấu đã chốt điểm — không thể thêm/sửa trận đấu hay đổi danh sách VĐV trong bảng. Bấm \"Mở lại giải\" ở ngoài danh sách giải đấu nếu cần sửa."
+              ? "Giải đấu đã chốt điểm — không thể thêm/sửa trận đấu, thành tích hay đổi danh sách VĐV trong bảng. Bấm \"Mở lại giải\" ở ngoài danh sách giải đấu nếu cần sửa."
               : "Giải đấu đã kết thúc — không thể nhập thêm trận mới (vẫn có thể xem/sửa các trận đã có)."}
           </div>
         )}

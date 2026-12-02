@@ -269,7 +269,12 @@ def delete_player(player):
         _revert(m)  # hoàn tác điểm cho VĐV còn lại (và cả VĐV này, không quan trọng vì sắp xóa)
         m.delete()
 
-    TournamentResult.objects.filter(player=player).delete()
+    # Hoàn tác điểm thưởng cho ĐỒNG ĐỘI (nếu có — vẫn còn sống, không quan trọng với chính VĐV này vì
+    # sắp xóa) trước khi xóa thành tích — KHÔNG xóa thẳng bằng queryset.delete() (sẽ bỏ sót bước hoàn
+    # tác điểm, để lại điểm "ma" cho đồng đội).
+    for r in TournamentResult.objects.filter(player=player):
+        _revert_result_bonus(r)
+        r.delete()
     player.delete()
 
 
@@ -423,38 +428,37 @@ def _validate_result_group(content_type, player, teammates):
     return teammates
 
 
-def record_result(*, tournament, content_type="don", player, teammates=None, placement):
-    """Cộng điểm thưởng theo thành tích chung cuộc của giải, cho VĐV và (nếu có) đồng đội cùng nội dung."""
-    teammates = _validate_result_group(content_type, player, teammates)
-    bonus = compute_bonus(placement, tournament.type)
-    if not bonus:
-        return None
-
-    result = TournamentResult.objects.create(
-        tournament=tournament, content_type=content_type, player=player, placement=placement,
-        bonus=bonus, bonus_applied=True,
-    )
-    if teammates:
-        result.teammates.set(teammates)
-
-    for p in [player] + teammates:
+def _apply_result_bonus(result):
+    """Cộng thật điểm thưởng của 1 thành tích vào Player.rating + ghi PointHistory chính thức. Chỉ
+    gọi khi CHẮC CHẮN chưa áp (xem finalize_tournament) — không tự kiểm tra lại bonus_applied."""
+    bonus = result.bonus
+    for p in [result.player] + list(result.teammates.all()):
         before = p.rating
         p.rating += bonus
         p.save(update_fields=["rating"])
         PointHistory.objects.create(
             player=p, date=timezone.localdate(), before=before, after=p.rating,
-            delta=bonus, reason=f"Thưởng thành tích: {BONUS_LABEL[placement]} — {tournament.name}",
+            delta=bonus, reason=f"Thưởng thành tích: {BONUS_LABEL[result.placement]} — {result.tournament.name}",
             result=result,
         )
-    return result
+    result.bonus_applied = True
+    result.save(update_fields=["bonus_applied"])
 
 
-def save_result_only(*, tournament, content_type="don", player, teammates=None, placement):
-    """Chỉ lưu lại thành tích (đơn/đôi/đồng đội), KHÔNG cộng điểm cho ai."""
+def enter_result(*, tournament, content_type="don", player, teammates=None, placement, apply_bonus=True):
+    """Nhập/ghi nhận thành tích chung cuộc của giải (Vô địch/Á quân/Hạng Ba/Tứ kết). KHÔNG cộng điểm
+    ngay — "bonus" chỉ là số điểm DỰ KIẾN (tính sẵn theo công thức hiện hành) để hiển thị preview;
+    điểm thưởng chỉ thật sự được cộng vào Player.rating 1 LẦN khi Admin bấm "Chốt điểm giải đấu" (xem
+    finalize_tournament), CÙNG LÚC với điểm Elo các trận đấu của giải.
+    apply_bonus=False: chỉ lưu lại thành tích để ghi nhận (ví dụ bảng vàng), KHÔNG BAO GIỜ cộng điểm,
+    kể cả khi giải được chốt điểm."""
+    if tournament.rating_finalized:
+        raise ValueError("Giải đấu này đã được chốt điểm — vui lòng \"Mở lại giải\" trước khi nhập thành tích.")
     teammates = _validate_result_group(content_type, player, teammates)
+    bonus = compute_bonus(placement, tournament.type) if apply_bonus else 0
     result = TournamentResult.objects.create(
         tournament=tournament, content_type=content_type, player=player, placement=placement,
-        bonus=0, bonus_applied=False,
+        apply_bonus=apply_bonus, bonus=bonus, bonus_applied=False,
     )
     if teammates:
         result.teammates.set(teammates)
@@ -470,38 +474,29 @@ def _revert_result_bonus(result):
 
 
 def edit_result(result, *, content_type, placement, player, teammates, apply_bonus):
-    """Sửa thành tích: hoàn tác hiệu ứng điểm cũ (nếu có), ghi lại thông tin mới, cộng điểm lại nếu apply_bonus=True."""
+    """Sửa thành tích. Chặn nếu giải đã chốt điểm (phải "Mở lại giải" trước). Giải chưa chốt: thành
+    tích luôn ở trạng thái "chưa cộng điểm" (xem enter_result) nên chỉ cần ghi lại thông tin mới +
+    tính lại "bonus" dự kiến — không có gì để hoàn tác/áp dụng ngay."""
+    if result.tournament.rating_finalized:
+        raise ValueError("Giải đấu này đã được chốt điểm — vui lòng \"Mở lại giải\" trước khi sửa thành tích.")
     teammates = _validate_result_group(content_type, player, teammates)
-    _revert_result_bonus(result)
 
     result.content_type = content_type
     result.placement = placement
     result.player = player
-    result.bonus = 0
+    result.apply_bonus = apply_bonus
+    result.bonus = compute_bonus(placement, result.tournament.type) if apply_bonus else 0
     result.bonus_applied = False
     result.save()
     result.teammates.set(teammates)
-
-    if apply_bonus:
-        bonus = compute_bonus(placement, result.tournament.type)
-        if bonus:
-            for p in [player] + teammates:
-                before = p.rating
-                p.rating += bonus
-                p.save(update_fields=["rating"])
-                PointHistory.objects.create(
-                    player=p, date=timezone.localdate(), before=before, after=p.rating,
-                    delta=bonus, reason=f"Thưởng thành tích: {BONUS_LABEL[placement]} — {result.tournament.name}",
-                    result=result,
-                )
-            result.bonus = bonus
-            result.bonus_applied = True
-            result.save(update_fields=["bonus", "bonus_applied"])
     return result
 
 
 def delete_result(result):
-    """Xóa 1 thành tích: hoàn tác điểm đã cộng (nếu có) cho VĐV + đồng đội, rồi xóa."""
+    """Xóa 1 thành tích: hoàn tác điểm đã cộng (nếu có — xem _revert_result_bonus) cho VĐV + đồng đội,
+    rồi xóa. Chặn nếu giải đã chốt điểm (phải "Mở lại giải" trước)."""
+    if result.tournament.rating_finalized:
+        raise ValueError("Giải đấu này đã được chốt điểm — vui lòng \"Mở lại giải\" trước khi xoá thành tích.")
     _revert_result_bonus(result)
     result.delete()
 
@@ -557,34 +552,60 @@ def schedule_group_round_robin(group):
 
 def finalize_tournament(tournament):
     """"Chốt điểm giải đấu": áp dụng 1 LẦN DUY NHẤT toàn bộ điểm Elo các trận ĐƠN đã hoàn thành của
-    giải (vòng bảng lẫn vòng loại trực tiếp) vào Player.rating thật + ghi PointHistory chính thức.
+    giải (vòng bảng lẫn vòng loại trực tiếp) + điểm thưởng thành tích chung cuộc (Vô địch/Á quân/
+    Hạng Ba/Tứ kết) vào Player.rating thật + ghi PointHistory chính thức — GỘP CHUNG 1 hành động.
     Trước khi chốt, delta mỗi trận đã được tính sẵn theo điểm "đóng băng" lúc VĐV vào giải (xem
     record_match/_get_or_create_snapshot_rating) — không phụ thuộc thứ tự áp dụng ở đây, chỉ áp theo
-    (date, id) tăng dần cho PointHistory before/after đọc có mạch lạc. Raise nếu giải đã chốt rồi."""
+    (date, id) tăng dần cho PointHistory before/after đọc có mạch lạc. Thành tích thì tính lại "bonus"
+    MỚI nhất theo cấu hình hiện hành (phòng khi RankingConfig đổi từ lúc nhập tới lúc chốt).
+
+    Bắt buộc phải nhập ÍT NHẤT 1 thành tích (Vô địch/Á quân/...) trước khi chốt — tránh Admin quên
+    nhập, vì sau khi chốt phải "Mở lại giải" mới nhập thêm được. Raise nếu giải đã chốt rồi."""
     if tournament.rating_finalized:
         raise ValueError("Giải đấu này đã được chốt điểm rồi.")
+    if not TournamentResult.objects.filter(tournament=tournament).exists():
+        raise ValueError("Chưa nhập thành tích chung cuộc (Vô địch/Á quân/Hạng Ba/Tứ kết) của giải — vui lòng nhập trước khi chốt điểm.")
+
     matches = list(
         Match.objects.filter(tournament=tournament, status="completed", mode="don").order_by("date", "id")
     )
     for m in matches:
         _apply_and_log(m, is_doubles=False)
+
+    results = list(
+        TournamentResult.objects.filter(tournament=tournament, apply_bonus=True, bonus_applied=False)
+        .order_by("created_at", "id")
+    )
+    for r in results:
+        r.bonus = compute_bonus(r.placement, tournament.type)
+        r.save(update_fields=["bonus"])
+        _apply_result_bonus(r)
+
     tournament.rating_finalized = True
     tournament.rating_finalized_at = timezone.now()
     tournament.save(update_fields=["rating_finalized", "rating_finalized_at"])
-    return len(matches)
+    return {"matches_applied": len(matches), "results_applied": len(results)}
 
 
 def reopen_tournament(tournament):
-    """"Mở lại giải" (hoàn tác chốt điểm): hoàn tác toàn bộ điểm Elo trận đơn vừa áp ở lần chốt trước,
-    xoá lịch sử điểm chính thức, đưa giải về trạng thái "đang diễn ra" (điểm các VĐV lại "đóng băng"
-    như cũ — không đổi gì tới khi chốt lại) để Admin sửa trận đấu nếu cần, rồi chốt lại sau. Điểm
-    "khởi điểm" (TournamentPlayerRating) KHÔNG bị xoá/đổi khi mở lại — vẫn giữ nguyên như lúc VĐV lần
-    đầu vào giải. Raise nếu giải chưa từng chốt điểm."""
+    """"Mở lại giải" (hoàn tác chốt điểm): hoàn tác toàn bộ điểm Elo trận đơn LẪN điểm thưởng thành
+    tích vừa áp ở lần chốt trước, xoá lịch sử điểm chính thức, đưa giải về trạng thái "đang diễn ra"
+    (điểm các VĐV lại "đóng băng" như cũ — không đổi gì tới khi chốt lại) để Admin sửa trận đấu/thành
+    tích nếu cần, rồi chốt lại sau. Điểm "khởi điểm" (TournamentPlayerRating) và các dòng thành tích
+    (TournamentResult) KHÔNG bị xoá khi mở lại — chỉ "bonus_applied" được đưa về False để chốt lại
+    sau tính lại từ đầu. Raise nếu giải chưa từng chốt điểm."""
     if not tournament.rating_finalized:
         raise ValueError("Giải đấu này chưa được chốt điểm.")
     matches = Match.objects.filter(tournament=tournament, status="completed", mode="don")
     for m in matches:
         _apply_rating_delta_revert(m)
+
+    results = TournamentResult.objects.filter(tournament=tournament, bonus_applied=True)
+    for r in results:
+        _revert_result_bonus(r)
+        r.bonus_applied = False
+        r.save(update_fields=["bonus_applied"])
+
     tournament.rating_finalized = False
     tournament.rating_finalized_at = None
     tournament.save(update_fields=["rating_finalized", "rating_finalized_at"])
@@ -601,8 +622,12 @@ def delete_tournament(tournament):
         _revert(m)
         m.delete()
 
+    # Gọi thẳng _revert_result_bonus (không qua delete_result) — delete_result CHẶN khi giải đã chốt
+    # điểm (bắt "Mở lại giải" trước), nhưng xóa CẢ giải đấu thì không cần/không nên bị chặn như vậy,
+    # giống cách Match ở trên cũng gọi thẳng _revert thay vì delete_match.
     for r in TournamentResult.objects.filter(tournament=tournament):
-        delete_result(r)
+        _revert_result_bonus(r)
+        r.delete()
 
     tournament.delete()
 

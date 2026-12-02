@@ -412,6 +412,13 @@ class TournamentResult(models.Model):
         Player, verbose_name="Đồng đội (Đôi/Đồng đội)", blank=True, related_name="results_as_teammate"
     )
     placement = models.CharField("Thành tích", max_length=20, choices=PLACEMENT_CHOICES)
+    # Lựa chọn của Admin khi nhập thành tích: True = thành tích này được tính thưởng (áp dụng khi
+    # "Chốt điểm giải đấu"); False = chỉ lưu lại thành tích, KHÔNG BAO GIỜ cộng điểm (ví dụ ghi nhận
+    # lịch sử/bảng vàng cho 1 trường hợp không muốn tính thưởng). Độc lập với bonus_applied bên dưới.
+    apply_bonus = models.BooleanField("Có tính điểm thưởng", default=True)
+    # "bonus" luôn là số điểm DỰ KIẾN (xem tournament.rating_finalized) — tính sẵn theo công thức ngay
+    # khi nhập/sửa thành tích để hiển thị preview, nhưng CHƯA cộng vào Player.rating cho tới khi giải
+    # được "Chốt điểm" (xem services.finalize_tournament). bonus_applied = đã thật sự cộng hay chưa.
     bonus = models.IntegerField("Điểm thưởng (mỗi người)", default=0)
     bonus_applied = models.BooleanField("Đã cộng điểm cho VĐV", default=True)
     created_at = models.DateTimeField(auto_now_add=True)
