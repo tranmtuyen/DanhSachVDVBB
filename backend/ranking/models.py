@@ -1,3 +1,4 @@
+from django.contrib.auth.models import Group
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
@@ -568,3 +569,46 @@ class SiteVisit(models.Model):
 
     def __str__(self):
         return f"{self.date} · {self.ip_hash[:10]}…"
+
+
+class Module(models.Model):
+    """1 "phân hệ" (mục chức năng) trong cây quyền của "Quản lý vai trò" — danh mục CỐ ĐỊNH do code
+    định nghĩa sẵn (xem ranking/permissions.py MODULE_CATALOG), KHÔNG cho Admin tự thêm/xóa phân hệ
+    (tránh tạo ra phân hệ "ma" không gắn với enforcement nào). Admin chỉ được TÍCH/BỎ TÍCH phân hệ
+    nào cho vai trò nào (xem RoleModule).
+
+    `parent`: dùng để vẽ cây cha-con ở giao diện (vd "Giải đấu" là cha của "Nhập trận đấu",
+    "Chốt điểm giải đấu"...). Một số `Module` là THUẦN NHÓM HIỂN THỊ (không có `code` nào được
+    `services.has_module()` kiểm tra tới — ví dụ "Giải đấu") — tích/bỏ tích ô này ở giao diện chỉ có
+    tác dụng tích/bỏ tích HÀNG LOẠT toàn bộ phân hệ con, bản thân nó không cấp quyền gì."""
+    code = models.CharField("Mã phân hệ", max_length=64, unique=True)
+    label = models.CharField("Tên hiển thị", max_length=128)
+    parent = models.ForeignKey(
+        "self", verbose_name="Thuộc nhóm cha", null=True, blank=True, on_delete=models.CASCADE, related_name="children"
+    )
+    order = models.PositiveIntegerField("Thứ tự hiển thị", default=0)
+
+    class Meta:
+        verbose_name = "Phân hệ quyền"
+        verbose_name_plural = "Phân hệ quyền"
+        ordering = ["order", "id"]
+
+    def __str__(self):
+        return self.label
+
+
+class RoleModule(models.Model):
+    """1 vai trò (Django Group) được cấp 1 phân hệ (Module) — "tích" đúng như mô tả của người dùng:
+    có dòng này = vai trò có quyền, không có dòng này = không có quyền. Vai trò ở đây CHÍNH LÀ
+    django.contrib.auth.models.Group — không tạo bảng "Role" riêng để tránh phải di chuyển lại toàn
+    bộ User đã gắn Group từ trước (rủi ro cao với các tài khoản đang dùng)."""
+    group = models.ForeignKey(Group, verbose_name="Vai trò", on_delete=models.CASCADE, related_name="module_grants")
+    module = models.ForeignKey(Module, verbose_name="Phân hệ", on_delete=models.CASCADE, related_name="role_grants")
+
+    class Meta:
+        verbose_name = "Quyền của vai trò"
+        verbose_name_plural = "Quyền của vai trò"
+        unique_together = ("group", "module")
+
+    def __str__(self):
+        return f"{self.group.name} ✓ {self.module.label}"
