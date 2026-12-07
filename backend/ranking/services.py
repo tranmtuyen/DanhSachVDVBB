@@ -348,27 +348,11 @@ def edit_match(match, *, player_a, player_b, player_a2=None, player_b2=None, set
     return match
 
 
-ROLE_GROUP = {
-    "admin": "QuanTriVien",
-    "manager": "QuanLyGiaiDau",
-    "scorer": "NguoiNhapLieu",
-    "user": "NguoiDung",
-}
-GROUP_ROLE = {v: k for k, v in ROLE_GROUP.items()}
-
-
-def get_role(user):
-    """Xác định vai trò của user: admin/manager/scorer/user, hoặc None nếu chưa đăng nhập."""
-    if not user or not user.is_authenticated:
-        return None
-    if user.is_superuser:
-        return "admin"
-    names = set(user.groups.values_list("name", flat=True))
-    for group_name in names:
-        role = GROUP_ROLE.get(group_name)
-        if role:
-            return role
-    return "user"
+# Lưu ý: phân quyền theo vai trò (role) đã chuyển sang hệ thống "Quản lý vai trò" theo PHÂN HỆ —
+# xem ranking/permissions.py (has_module/user_modules/primary_role_name). ROLE_GROUP/GROUP_ROLE/
+# get_role() cứng 4 vai trò (admin/manager/scorer/user) trước đây đã được THAY THẾ hoàn toàn và gỡ
+# bỏ khỏi đây (không còn nơi nào trong code gọi tới nữa) — vai trò giờ là Django Group tùy ý do
+# Admin tự tạo qua "Quản lý vai trò", không còn giới hạn cứng 4 lựa chọn.
 
 
 def get_linked_player(user):

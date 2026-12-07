@@ -5,7 +5,7 @@ import urllib.request
 
 from django.conf import settings
 from django.contrib.auth import authenticate
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Group, User
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError
@@ -20,14 +20,19 @@ from rest_framework.response import Response
 
 from . import print_record, services
 from .models import (
-    HandicapRule, KnockoutSlot, LoginAttempt, Match, MatchMedia, Player, PointHistory, RankingConfig, SiteVisit,
-    Tournament, TournamentGroup, TournamentResult, TournamentWaitlist,
+    HandicapRule, KnockoutSlot, LoginAttempt, Match, MatchMedia, Module, Player, PointHistory, RankingConfig,
+    RoleModule, SiteVisit, Tournament, TournamentGroup, TournamentResult, TournamentWaitlist,
+)
+from .permissions import (
+    MODULE_CATALOG, has_any_module, has_module, module_permission, module_permission_strict, primary_role_name,
+    user_modules,
 )
 from .serializers import (
     FriendlySelfRegisterSerializer, GroupSerializer, HandicapRuleSerializer, KnockoutSlotSerializer,
-    MatchCreateSerializer, MatchMediaSerializer, MatchSerializer, MatchUpdateSerializer, PlayerPhotoSerializer,
-    PlayerSerializer, PointHistorySerializer, RankingConfigSerializer, ResultCreateSerializer, ResultSerializer,
-    ResultUpdateSerializer, TournamentSerializer, TournamentWaitlistSerializer, UserSerializer,
+    MatchCreateSerializer, MatchMediaSerializer, MatchSerializer, MatchUpdateSerializer, ModuleSerializer,
+    PlayerPhotoSerializer, PlayerSerializer, PointHistorySerializer, RankingConfigSerializer, ResultCreateSerializer,
+    ResultSerializer, ResultUpdateSerializer, RoleSerializer, TournamentSerializer, TournamentWaitlistSerializer,
+    UserSerializer,
 )
 
 RECAPTCHA_THRESHOLD = 5  # Số lần sai liên tiếp trước khi bắt xác minh reCAPTCHA
@@ -59,26 +64,15 @@ def _verify_recaptcha(token, remote_ip=None):
     return bool(result.get("success")) and float(result.get("score", 0)) >= RECAPTCHA_SCORE_MIN
 
 
-def _role_permission(*allowed_roles):
-    """Tạo permission class: ai cũng xem được, chỉ vai trò trong allowed_roles mới được ghi."""
-
-    class _Perm(permissions.BasePermission):
-        def has_permission(self, request, view):
-            if request.method in permissions.SAFE_METHODS:
-                return True
-            role = services.get_role(request.user)
-            return role in allowed_roles
-
-    return _Perm
+# Phân quyền theo PHÂN HỆ (xem ranking/permissions.py) thay cho so sánh role-string cứng trước đây —
+# nền tảng cho tính năng "Quản lý vai trò" (Admin tự tạo vai trò mới / tùy chỉnh quyền qua giao diện
+# mà không cần sửa code ở đây). `module_permission(...)`: GET công khai, ghi cần 1 trong các phân hệ
+# truyền vào. `module_permission_strict(...)`: không công khai cả GET (Quản lý User/Vai trò, Cấu hình
+# điểm, Thống kê truy cập — giữ đúng hành vi cũ của IsAdminStrict).
 
 
-IsAdminOnly = _role_permission("admin")
-IsAdminOrManager = _role_permission("admin", "manager")
-IsAdminOrManagerOrScorer = _role_permission("admin", "manager", "scorer")
-
-
-def _require_role(request, roles):
-    if services.get_role(request.user) not in roles:
+def _require_modules(request, codes):
+    if not has_any_module(request.user, codes):
         raise PermissionDenied("Bạn không có quyền thực hiện thao tác này.")
 
 
@@ -128,7 +122,8 @@ def login_view(request):
     player = services.get_linked_player(user)
     photo = request.build_absolute_uri(player.photo.url) if player and player.photo else None
     return Response({
-        "token": token.key, "id": user.id, "username": user.username, "role": services.get_role(user),
+        "token": token.key, "id": user.id, "username": user.username, "role": primary_role_name(user),
+        "modules": user_modules(user),
         "player_id": player.id if player else None, "photo": photo,
     })
 
@@ -146,7 +141,8 @@ def me_view(request):
     player = services.get_linked_player(request.user)
     photo = request.build_absolute_uri(player.photo.url) if player and player.photo else None
     return Response({
-        "id": request.user.id, "username": request.user.username, "role": services.get_role(request.user),
+        "id": request.user.id, "username": request.user.username, "role": primary_role_name(request.user),
+        "modules": user_modules(request.user),
         "player_id": player.id if player else None, "photo": photo,
     })
 
@@ -187,39 +183,98 @@ def change_password_view(request):
 
 # ================= Quản lý User (chỉ Quản trị viên) =================
 
-class IsAdminStrict(permissions.BasePermission):
-    """Không cho phép GET công khai như IsAdminOnly — chỉ Quản trị viên mới được xem/sửa User."""
-
-    def has_permission(self, request, view):
-        return services.get_role(request.user) == "admin"
-
-
 class UserViewSet(viewsets.ModelViewSet):
     queryset = User.objects.all().order_by("username")
     serializer_class = UserSerializer
-    permission_classes = [IsAdminStrict]
+    permission_classes = [module_permission_strict("users")]
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
 
     def destroy(self, request, *args, **kwargs):
         user = self.get_object()
         if user.id == request.user.id:
             raise ValidationError("Không thể tự xóa tài khoản đang đăng nhập.")
-        if services.get_role(user) == "admin":
-            other_admins_exist = any(
-                services.get_role(u) == "admin" for u in User.objects.exclude(id=user.id)
+        # Không cho xóa tài khoản "Quản lý User" cuối cùng (bất kể qua vai trò nào) — tương đương
+        # rule cũ "không xóa Quản trị viên cuối cùng", nhưng giờ tổng quát theo phân hệ thay vì gắn
+        # cứng với 1 vai trò cụ thể (vai trò nào cũng được, miễn còn tích "Quản lý User").
+        if has_module(user, "users"):
+            other_managers_exist = any(
+                has_module(u, "users") for u in User.objects.exclude(id=user.id)
             )
-            if not other_admins_exist:
-                raise ValidationError("Không thể xóa Quản trị viên cuối cùng.")
+            if not other_managers_exist:
+                raise ValidationError("Không thể xóa tài khoản \"Quản lý User\" cuối cùng.")
         # UserProfile (nếu có gắn VĐV) sẽ tự bị xóa theo (on_delete=CASCADE trên UserProfile.user),
         # nhờ đó VĐV được tự động gỡ khỏi tài khoản này — không cần xử lý thêm.
         user.delete()
         return Response(status=204)
 
 
+class RoleViewSet(viewsets.ModelViewSet):
+    """"Quản lý vai trò": Thêm/Sửa tên/Xóa vai trò (Django Group) + tích/bỏ tích cây phân hệ (action
+    `modules`). Chặn xóa nếu vai trò đang gắn với ít nhất 1 tài khoản (đúng yêu cầu người dùng)."""
+    queryset = Group.objects.all().order_by("name")
+    serializer_class = RoleSerializer
+    permission_classes = [module_permission_strict("roles.manage")]
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
+
+    def create(self, request, *args, **kwargs):
+        name = (request.data.get("name") or "").strip()
+        if not name:
+            raise ValidationError("Tên vai trò không được để trống.")
+        if Group.objects.filter(name=name).exists():
+            raise ValidationError("Tên vai trò này đã tồn tại.")
+        group = Group.objects.create(name=name)
+        return Response(RoleSerializer(group).data, status=201)
+
+    def partial_update(self, request, *args, **kwargs):
+        group = self.get_object()
+        name = request.data.get("name")
+        if name is not None:
+            name = name.strip()
+            if not name:
+                raise ValidationError("Tên vai trò không được để trống.")
+            if Group.objects.exclude(id=group.id).filter(name=name).exists():
+                raise ValidationError("Tên vai trò này đã tồn tại.")
+            group.name = name
+            group.save(update_fields=["name"])
+        return Response(RoleSerializer(group).data)
+
+    def destroy(self, request, *args, **kwargs):
+        group = self.get_object()
+        if group.user_set.exists():
+            raise ValidationError("Vai trò này đang được gắn cho ít nhất 1 tài khoản — không thể xóa.")
+        group.delete()
+        return Response(status=204)
+
+    @action(detail=True, methods=["patch"])
+    def modules(self, request, pk=None):
+        """Lưu lại TOÀN BỘ cây tích chọn hiện tại cho vai trò này (ghi đè — gửi lên đúng danh sách
+        mã phân hệ đang được tích; mã nào không gửi coi như bỏ tích)."""
+        group = self.get_object()
+        codes = request.data.get("codes")
+        if not isinstance(codes, list):
+            raise ValidationError("Danh sách phân hệ không hợp lệ.")
+        codes = list(dict.fromkeys(codes))  # bỏ trùng, giữ thứ tự
+        valid_modules = list(Module.objects.filter(code__in=codes))
+        unknown = set(codes) - {m.code for m in valid_modules}
+        if unknown:
+            raise ValidationError(f"Mã phân hệ không hợp lệ: {', '.join(sorted(unknown))}")
+        RoleModule.objects.filter(group=group).delete()
+        RoleModule.objects.bulk_create([RoleModule(group=group, module=m) for m in valid_modules])
+        return Response(RoleSerializer(group).data)
+
+
+class ModuleViewSet(viewsets.ReadOnlyModelViewSet):
+    """Danh mục CỐ ĐỊNH cây phân hệ (xem ranking/permissions.py MODULE_CATALOG) — chỉ đọc, dùng để vẽ
+    cây checkbox ở màn "Quản lý vai trò". Không công khai (chỉ ai quản lý vai trò mới cần xem)."""
+    queryset = Module.objects.all().order_by("order", "id")
+    serializer_class = ModuleSerializer
+    permission_classes = [module_permission_strict("roles.manage")]
+
+
 class PlayerViewSet(viewsets.ModelViewSet):
     queryset = Player.objects.all().order_by("-rating")
     serializer_class = PlayerSerializer
-    permission_classes = [IsAdminOnly]
+    permission_classes = [module_permission("players")]
 
     def update(self, request, *args, **kwargs):
         # Không cho sửa "rating" qua PATCH thường — mọi thay đổi điểm phải qua adjust_rating() để có audit log.
@@ -261,18 +316,21 @@ class PlayerViewSet(viewsets.ModelViewSet):
 class TournamentViewSet(viewsets.ModelViewSet):
     queryset = Tournament.objects.all().order_by("-date")
     serializer_class = TournamentSerializer
-    permission_classes = [IsAdminOrManager]
+    permission_classes = [module_permission("tournaments.manage")]
 
     def get_permissions(self):
-        # Xóa giải đấu / xóa sơ đồ đấu / đổi tên vòng đấu / bốc thăm chia bảng / xóa bốc thăm: chỉ
-        # Quản trị viên (thao tác hoàn tác điểm hàng loạt, có thể ảnh hưởng dữ liệu đã nhập, hoặc —
-        # với bốc thăm — theo đúng yêu cầu "chỉ quyền Quản trị"). Tạo sơ đồ: Admin/Quản lý giải.
-        if self.action in (
-            "destroy", "delete_bracket", "rename_knockout_round", "draw_groups", "undo_draw",
-            "finalize_rating", "reopen_rating",
-        ):
-            return [IsAdminOnly()]
-        return [IsAdminOrManager()]
+        # Mỗi action soi đúng 1 phân hệ tương ứng (xem bảng quyền ranking/permissions.py).
+        if self.action == "destroy":
+            return [module_permission("tournaments.delete")()]
+        if self.action in ("delete_bracket", "rename_knockout_round"):
+            return [module_permission("bracket.manage")()]
+        if self.action == "generate_bracket":
+            return [module_permission("bracket.create")()]
+        if self.action in ("draw_groups", "undo_draw"):
+            return [module_permission("draw.manage")()]
+        if self.action in ("finalize_rating", "reopen_rating"):
+            return [module_permission("rating.finalize")()]
+        return [module_permission("tournaments.manage")()]
 
     def destroy(self, request, *args, **kwargs):
         tournament = self.get_object()
@@ -385,13 +443,13 @@ class MatchViewSet(viewsets.ModelViewSet):
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
 
     def get_permissions(self):
-        # Sửa/xóa trận đấu: chỉ Quản trị viên. Tạo trận mới: giữ nguyên như cũ (admin/manager/scorer).
+        # Sửa/xóa trận đấu: phân hệ "matches.manage". Tạo trận mới: "matches.add".
         # self-register/confirm/reject: VĐV tự đăng ký Giao hữu — chỉ cần đăng nhập (ràng buộc thêm,
         # như "phải có VĐV liên kết"/"chỉ xác nhận trận của chính mình", được kiểm tra trong từng action).
         if self.action in ("partial_update", "destroy"):
-            return [IsAdminOnly()]
+            return [module_permission("matches.manage")()]
         if self.action == "create":
-            return [IsAdminOrManagerOrScorer()]
+            return [module_permission("matches.add")()]
         if self.action in ("self_register", "confirm", "reject"):
             return [permissions.IsAuthenticated()]
         return [permissions.AllowAny()]
@@ -531,7 +589,7 @@ class KnockoutSlotViewSet(viewsets.ReadOnlyModelViewSet):
     def set_bye(self, request, pk=None):
         slot = self.get_object()
         occupied = bool(slot.match_id or slot.bye_player_id)
-        _require_role(request, ["admin"] if occupied else ["admin", "manager", "scorer"])
+        _require_modules(request, ["matches.manage"] if occupied else ["matches.add"])
 
         mode = request.data.get("mode", "don")
         if mode not in ("don", "doi"):
@@ -559,7 +617,7 @@ class KnockoutSlotViewSet(viewsets.ReadOnlyModelViewSet):
     def set_match(self, request, pk=None):
         slot = self.get_object()
         occupied = bool(slot.match_id or slot.bye_player_id)
-        _require_role(request, ["admin"] if occupied else ["admin", "manager", "scorer"])
+        _require_modules(request, ["matches.manage"] if occupied else ["matches.add"])
 
         serializer = MatchCreateSerializer(data={**request.data, "tournament": slot.tournament_id, "stage": slot.stage_name, "group": None})
         serializer.is_valid(raise_exception=True)
@@ -578,7 +636,7 @@ class KnockoutSlotViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=True, methods=["post"])
     def clear(self, request, pk=None):
         slot = self.get_object()
-        _require_role(request, ["admin"])
+        _require_modules(request, ["matches.manage"])
         try:
             services.clear_slot(slot)
         except ValueError as e:
@@ -596,9 +654,9 @@ class MatchMediaViewSet(viewsets.ModelViewSet):
 
     def get_permissions(self):
         if self.action == "destroy":
-            return [IsAdminOnly()]
+            return [module_permission("media.delete")()]
         if self.action == "create":
-            return [IsAdminOrManagerOrScorer()]
+            return [module_permission("media.add")()]
         return [permissions.AllowAny()]
 
     def get_queryset(self):
@@ -640,7 +698,7 @@ class MatchMediaViewSet(viewsets.ModelViewSet):
 class ResultViewSet(viewsets.ModelViewSet):
     queryset = TournamentResult.objects.all()
     serializer_class = ResultSerializer
-    permission_classes = [IsAdminOrManager]
+    permission_classes = [module_permission("results.manage")]
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
 
     def create(self, request, *args, **kwargs):
@@ -689,7 +747,7 @@ class GroupViewSet(viewsets.ModelViewSet):
     """Bảng đấu trong giải: ai cũng xem được; Admin/Quản lý Giải đấu được tạo/sửa/xóa."""
     queryset = TournamentGroup.objects.all().order_by("tournament", "name")
     serializer_class = GroupSerializer
-    permission_classes = [IsAdminOrManager]
+    permission_classes = [module_permission("groups.manage")]
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
 
     def destroy(self, request, *args, **kwargs):
@@ -730,7 +788,8 @@ class GroupViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"])
     def print_record(self, request, pk=None):
         """Xuất "Biên bản thi đấu" (PDF/DOCX) cho 1 bảng — xem ranking/print_record.py. GET nên
-        permission lớp trên (IsAdminOrManager) đã tự cho phép AI CŨNG XEM ĐƯỢC (safe method)."""
+        permission lớp trên (module_permission("groups.manage")) đã tự cho phép AI CŨNG XEM ĐƯỢC
+        (safe method)."""
         group = self.get_object()
         fmt = (request.query_params.get("fmt") or "pdf").lower()
         if fmt not in ("pdf", "docx"):
@@ -779,7 +838,7 @@ class TournamentWaitlistViewSet(viewsets.ModelViewSet):
         if self.action == "create":
             return [permissions.IsAuthenticated()]
         if self.action in ("partial_update", "update", "destroy"):
-            return [IsAdminOrManager()]
+            return [module_permission("waitlist.manage")()]
         return [permissions.AllowAny()]
 
     def get_queryset(self):
@@ -790,8 +849,7 @@ class TournamentWaitlistViewSet(viewsets.ModelViewSet):
         return qs
 
     def perform_create(self, serializer):
-        role = services.get_role(self.request.user)
-        if role in ("admin", "manager"):
+        if has_module(self.request.user, "waitlist.manage"):
             # Admin/Quản lý giải tự thêm VĐV thì coi như đã duyệt luôn — mặc định "Đã xác nhận"
             # (khác với VĐV tự đăng ký, luôn bắt đầu ở "Chờ" và cần Admin/Quản lý xác nhận riêng).
             serializer.save(source=TournamentWaitlist.ADMIN, status=TournamentWaitlist.XAC_NHAN)
@@ -832,11 +890,11 @@ class HandicapRuleViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.request.method in permissions.SAFE_METHODS:
             return [permissions.AllowAny()]
-        return [IsAdminOnly()]
+        return [module_permission("ranking_config")()]
 
 
 @api_view(["GET", "PATCH"])
-@permission_classes([IsAdminStrict])
+@permission_classes([module_permission_strict("ranking_config")])
 def ranking_config_view(request):
     """Trang Quản lý điểm (chỉ Quản trị viên): xem/sửa quy tắc tính điểm của CLB."""
     cfg = RankingConfig.get_solo()
@@ -882,8 +940,8 @@ def site_visit_ping(request):
 
 
 @api_view(["GET"])
-@permission_classes([IsAdminStrict])
+@permission_classes([module_permission_strict("site_visits")])
 def site_visit_total(request):
     """Tổng lượt truy cập (khách-ngày duy nhất, cộng dồn từ trước đến nay) — hiện ở footer, chỉ
-    Quản trị viên xem được (IsAdminStrict: không cho GET công khai như IsAdminOnly)."""
+    phân hệ "Thống kê truy cập" mới xem được (không công khai cả GET)."""
     return Response({"total": SiteVisit.objects.count()})

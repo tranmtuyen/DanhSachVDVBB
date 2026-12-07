@@ -1,6 +1,6 @@
 import re
 
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Group, User
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
@@ -9,9 +9,10 @@ from rest_framework import serializers
 
 from . import services
 from .models import (
-    HandicapRule, KnockoutSlot, Match, MatchMedia, Player, PointHistory, RankingConfig, Tournament,
+    HandicapRule, KnockoutSlot, Match, MatchMedia, Module, Player, PointHistory, RankingConfig, Tournament,
     TournamentGroup, TournamentResult, TournamentWaitlist,
 )
+from .permissions import has_module, primary_role_name, user_modules
 
 
 from rest_framework.fields import empty as DRF_EMPTY
@@ -28,18 +29,37 @@ def _clean_handicap(value):
 
 
 class UserSerializer(serializers.ModelSerializer):
+    """`role`/`role_id`: vai trò (Django Group) ĐẦU TIÊN của user — chỉ để hiển thị. `modules`: toàn
+    bộ phân hệ user đang có (dùng để frontend tự dựng cờ quyền thay vì so sánh role-string cứng).
+    `new_role`: ghi — nhận THẲNG id của 1 Group (vai trò) đang tồn tại, lấy từ API /roles/ (xem
+    RoleViewSet) — KHÔNG còn giới hạn cứng 4 lựa chọn như trước, vì vai trò giờ do Admin tự tạo qua
+    "Quản lý vai trò"."""
     role = serializers.SerializerMethodField()
+    role_id = serializers.SerializerMethodField()
+    modules = serializers.SerializerMethodField()
     player_name = serializers.SerializerMethodField()
     player = serializers.PrimaryKeyRelatedField(queryset=Player.objects.all(), required=False, allow_null=True)
     password = serializers.CharField(write_only=True, required=False, allow_blank=True)
-    new_role = serializers.ChoiceField(choices=list(services.ROLE_GROUP.keys()), write_only=True, required=False)
+    new_role = serializers.PrimaryKeyRelatedField(
+        queryset=Group.objects.all(), write_only=True, required=False, allow_null=True
+    )
 
     class Meta:
         model = User
-        fields = ["id", "username", "email", "is_active", "role", "player", "player_name", "password", "new_role"]
+        fields = [
+            "id", "username", "email", "is_active", "role", "role_id", "modules", "player", "player_name",
+            "password", "new_role",
+        ]
 
     def get_role(self, obj):
-        return services.get_role(obj)
+        return primary_role_name(obj)
+
+    def get_role_id(self, obj):
+        g = obj.groups.first()
+        return g.id if g else None
+
+    def get_modules(self, obj):
+        return user_modules(obj)
 
     def get_player_name(self, obj):
         p = services.get_linked_player(obj)
@@ -61,7 +81,7 @@ class UserSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         password = validated_data.pop("password", None)
-        role = validated_data.pop("new_role", "user")
+        role = validated_data.pop("new_role", None)
         player = validated_data.pop("player", None)
         validated_data.pop("password", None)
         with transaction.atomic():
@@ -69,7 +89,9 @@ class UserSerializer(serializers.ModelSerializer):
             if password:
                 user.set_password(password)
             user.save()
-            self._apply_role(user, role)
+            # Không chọn vai trò lúc tạo: mặc định gán "NguoiDung" (giữ đúng hành vi cũ — trước đây
+            # "new_role" mặc định là "user" nếu không gửi lên).
+            self._apply_role(user, role or Group.objects.filter(name="NguoiDung").first())
             if player is not None:
                 try:
                     services.set_linked_player(user, player)
@@ -79,7 +101,7 @@ class UserSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         password = validated_data.pop("password", None)
-        role = validated_data.pop("new_role", None)
+        role = validated_data.pop("new_role", DRF_EMPTY)
         player = validated_data.pop("player", DRF_EMPTY)  # phân biệt "không gửi" và "gửi null để gỡ gắn"
         with transaction.atomic():
             instance.email = validated_data.get("email", instance.email)
@@ -87,7 +109,7 @@ class UserSerializer(serializers.ModelSerializer):
             if password:
                 instance.set_password(password)
             instance.save()
-            if role:
+            if role is not DRF_EMPTY:
                 self._apply_role(instance, role)
             if player is not DRF_EMPTY:
                 try:
@@ -96,13 +118,35 @@ class UserSerializer(serializers.ModelSerializer):
                     raise serializers.ValidationError({"player": str(e)})
         return instance
 
-    def _apply_role(self, user, role):
-        from django.contrib.auth.models import Group
+    def _apply_role(self, user, group):
         user.groups.clear()
-        group_name = services.ROLE_GROUP.get(role)
-        if group_name:
-            group, _ = Group.objects.get_or_create(name=group_name)
+        if group is not None:
             user.groups.add(group)
+
+
+class ModuleSerializer(serializers.ModelSerializer):
+    """1 node trong cây "Quản lý vai trò" — xem ranking/permissions.py MODULE_CATALOG."""
+
+    class Meta:
+        model = Module
+        fields = ["id", "code", "label", "parent", "order"]
+
+
+class RoleSerializer(serializers.ModelSerializer):
+    """1 vai trò = 1 Django Group. `user_count` dùng để cảnh báo/chặn xóa ở frontend; `modules` là
+    danh sách mã phân hệ ĐANG được tích cho vai trò này (xem RoleModule)."""
+    user_count = serializers.SerializerMethodField()
+    modules = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Group
+        fields = ["id", "name", "user_count", "modules"]
+
+    def get_user_count(self, obj):
+        return obj.user_set.count()
+
+    def get_modules(self, obj):
+        return list(obj.module_grants.values_list("module__code", flat=True))
 
 
 class PlayerSerializer(serializers.ModelSerializer):
@@ -116,8 +160,8 @@ class PlayerSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         request = self.context.get("request")
-        role = services.get_role(getattr(request, "user", None)) if request else None
-        if role != "admin":
+        user = getattr(request, "user", None) if request else None
+        if not has_module(user, "players"):
             data.pop("id_number", None)
             data.pop("birth_year", None)
         return data

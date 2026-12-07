@@ -2,9 +2,9 @@ from django.urls import path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
-    GroupViewSet, HandicapRuleViewSet, KnockoutSlotViewSet, MatchMediaViewSet, MatchViewSet, PlayerViewSet,
-    PointHistoryViewSet, ResultViewSet, TournamentViewSet, TournamentWaitlistViewSet, UserViewSet,
-    change_password_view, login_view, logout_view, me_view, ranking_config_view, site_visit_ping,
+    GroupViewSet, HandicapRuleViewSet, KnockoutSlotViewSet, MatchMediaViewSet, MatchViewSet, ModuleViewSet,
+    PlayerViewSet, PointHistoryViewSet, ResultViewSet, RoleViewSet, TournamentViewSet, TournamentWaitlistViewSet,
+    UserViewSet, change_password_view, login_view, logout_view, me_view, ranking_config_view, site_visit_ping,
     site_visit_total, update_my_photo_view,
 )
 
@@ -20,6 +20,8 @@ router.register("tournament-waitlist", TournamentWaitlistViewSet)
 router.register("results", ResultViewSet)
 router.register("history", PointHistoryViewSet)
 router.register("users", UserViewSet)
+router.register("roles", RoleViewSet)
+router.register("modules", ModuleViewSet)
 
 urlpatterns = [
     path("auth/login/", login_view),
