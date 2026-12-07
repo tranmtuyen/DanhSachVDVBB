@@ -222,11 +222,14 @@ function tenRieng(fullName) {
   return parts[parts.length - 1] || "";
 }
 
+// `currentUser.role` giờ là TÊN THẬT của vai trò (Django Group) — với vai trò do Admin tự tạo qua
+// "Quản lý vai trò", tên gõ vào đã là tiếng Việt rồi (không cần dịch); dict này chỉ dịch hộ 4 vai
+// trò có sẵn từ trước (tên kỹ thuật không dấu, xem backend ranking/permissions.py DEFAULT_ROLE_MODULES).
 const ROLE_LABEL = {
-  admin: "Quản trị viên",
-  manager: "Quản lý giải đấu",
-  scorer: "Người nhập liệu",
-  user: "Người dùng",
+  QuanTriVien: "Quản trị viên",
+  QuanLyGiaiDau: "Quản lý giải đấu",
+  NguoiNhapLieu: "Người nhập liệu",
+  NguoiDung: "Người dùng",
   public: "Công khai (xem)",
 };
 
@@ -659,6 +662,11 @@ export default function App() {
   const [confirmMatchId, setConfirmMatchId] = useState(null); // id trận đang mở form Xác nhận/Từ chối
 
   const role = currentUser?.role || "public";
+  // Tập hợp mã phân hệ (xem backend ranking/permissions.py MODULE_CATALOG) mà user hiện tại đang có
+  // — thay cho so sánh role === "admin"/"manager"/... cứng trước đây, để Admin tự tạo vai trò mới /
+  // tùy chỉnh quyền qua "Quản lý vai trò" mà không cần sửa code frontend.
+  const modules = useMemo(() => new Set(currentUser?.modules || []), [currentUser]);
+  const hasModule = (code) => modules.has(code);
 
   // Bộ đếm lượt truy cập THỰC (khách-ngày duy nhất, server tự dedup theo IP đã băm + ngày) — chỉ
   // Admin mới xem được tổng số (API /site-visits/total/ chặn vai trò khác ở backend). Ghi nhận 1
@@ -712,7 +720,7 @@ export default function App() {
     const res = await apiPostJSON("/auth/login/", { username, password, recaptcha_token: recaptchaToken });
     localStorage.setItem("tt_token", res.token);
     setToken(res.token);
-    setCurrentUser({ id: res.id, username: res.username, role: res.role, player_id: res.player_id, photo: res.photo });
+    setCurrentUser({ id: res.id, username: res.username, role: res.role, modules: res.modules, player_id: res.player_id, photo: res.photo });
   }
   async function logout() {
     try { await apiPostJSON("/auth/logout/", {}); } catch {}
@@ -993,19 +1001,25 @@ export default function App() {
     await refreshAll();
   }
 
-  const canManagePlayers = role === "admin";
-  const canManageTournaments = role === "admin" || role === "manager";
-  const canEnterResults = role === "admin" || role === "manager";
-  const canEnterMatches = role === "admin" || role === "manager" || role === "scorer";
-  const canManageMatches = role === "admin"; // chỉ Quản trị viên được sửa/xóa trận đấu
+  const canManagePlayers = hasModule("players");
+  const canManageTournaments = hasModule("tournaments.manage");
+  const canEnterResults = hasModule("results.manage");
+  const canEnterMatches = hasModule("matches.add");
+  const canManageMatches = hasModule("matches.manage");
+  const canDrawGroupsFlag = hasModule("draw.manage");
+  const canFinalizeRatingFlag = hasModule("rating.finalize");
+  const canDeleteTournamentFlag = hasModule("tournaments.delete");
+  const canManageUsers = hasModule("users");
+  const canManageRanking = hasModule("ranking_config");
+  const canViewSiteVisits = hasModule("site_visits");
 
   const visibleTabs = [
     { id: "leaderboard", label: "Bảng xếp hạng", icon: "leaderboard", show: true },
     { id: "players", label: "Vận động viên", icon: "players", show: true },
     { id: "tournaments", label: "Giải đấu", icon: "tournament", show: true },
     { id: "friendly", label: "Giao hữu", icon: "friendly", show: true },
-    { id: "users", label: "Quản lý User", icon: "users", show: role === "admin" },
-    { id: "ranking-config", label: "Quản lý điểm", icon: "settings", show: role === "admin" },
+    { id: "users", label: "Quản lý User", icon: "users", show: canManageUsers },
+    { id: "ranking-config", label: "Quản lý điểm", icon: "settings", show: canManageRanking },
   ].filter((t) => t.show);
 
   useEffect(() => {
@@ -1246,7 +1260,7 @@ export default function App() {
           {tab === "tournaments" && (
             <TournamentsTab
               data={data} canCreate={canManageTournaments} canEnterResults={canEnterResults} canEnterMatches={canEnterMatches} canManageMatches={canManageMatches}
-              canDeleteTournament={role === "admin"}
+              canDeleteTournament={canDeleteTournamentFlag}
               onAddTournament={addTournament} onEditTournament={editTournament} onDeleteTournament={deleteTournament} onAddResult={addResult}
               onEditResult={editResult} onDeleteResult={deleteResult}
               onAddMatch={addMatch} onEditMatch={editMatch} onDeleteMatch={deleteMatch}
@@ -1256,9 +1270,9 @@ export default function App() {
               onSetTournamentRegistration={setTournamentRegistration}
               onFetchWaitlist={fetchWaitlist} onAddWaitlistEntry={addWaitlistEntry}
               onUpdateWaitlistEntry={updateWaitlistEntry} onDeleteWaitlistEntry={deleteWaitlistEntry}
-              canDrawGroups={role === "admin"} onDrawGroups={drawGroups} onUndoDraw={undoDraw} onRefreshData={refreshAll}
+              canDrawGroups={canDrawGroupsFlag} onDrawGroups={drawGroups} onUndoDraw={undoDraw} onRefreshData={refreshAll}
               onPrintGroupRecord={printGroupRecord} onScheduleGroup={scheduleGroup}
-              canFinalizeRating={role === "admin"} onFinalizeRating={finalizeRating} onReopenRating={reopenRating}
+              canFinalizeRating={canFinalizeRatingFlag} onFinalizeRating={finalizeRating} onReopenRating={reopenRating}
               onSelectPlayer={setSelectedPlayer}
             />
           )}
@@ -1272,11 +1286,15 @@ export default function App() {
             />
           )}
 
-          {tab === "users" && role === "admin" && (
-            <UsersTab players={players} onCreateUser={createUser} onUpdateRole={updateUserRole} onResetPassword={resetUserPassword} onDeleteUser={deleteUser} />
+          {tab === "users" && canManageUsers && (
+            <UsersTab
+              players={players} onCreateUser={createUser} onUpdateRole={updateUserRole}
+              onResetPassword={resetUserPassword} onDeleteUser={deleteUser}
+              canManageRoles={hasModule("roles.manage")}
+            />
           )}
 
-          {tab === "ranking-config" && role === "admin" && (
+          {tab === "ranking-config" && canManageRanking && (
             <RankingConfigTab
               onFetch={fetchRankingConfig} onSave={saveRankingConfig}
               handicapRules={handicapRules}
@@ -1310,7 +1328,7 @@ export default function App() {
         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           ©2026 tranmtuyen@gmail.com
         </span>
-        {role === "admin" && siteVisitTotal !== null && (
+        {canViewSiteVisits && siteVisitTotal !== null && (
           <span className="tabular" style={{ flexShrink: 0, fontWeight: 700, whiteSpace: "nowrap" }}>
             Tổng lượt truy cập: {siteVisitTotal.toLocaleString("vi-VN")}
           </span>
@@ -5573,12 +5591,9 @@ function LoginModal({ onClose, onLogin }) {
 }
 
 /* ---------- Quản lý User ---------- */
-const ROLE_OPTIONS = [
-  { id: "admin", label: "Quản trị viên" },
-  { id: "manager", label: "Quản lý giải đấu" },
-  { id: "scorer", label: "Người nhập liệu" },
-  { id: "user", label: "Người dùng" },
-];
+function roleDisplayLabel(name) {
+  return ROLE_LABEL[name] || name;
+}
 
 /* ---------- Trang Quản lý điểm (chỉ Admin) ---------- */
 function RankingConfigTab({ onFetch, onSave, handicapRules, onAddHandicapRule, onEditHandicapRule, onDeleteHandicapRule }) {
@@ -5896,15 +5911,18 @@ function HandicapRulesPanel({ rules, onAdd, onEdit, onDelete }) {
   );
 }
 
-function UsersTab({ players, onCreateUser, onUpdateRole, onResetPassword, onDeleteUser }) {
+function UsersTab({ players, onCreateUser, onUpdateRole, onResetPassword, onDeleteUser, canManageRoles }) {
+  const [subTab, setSubTab] = useState("users");
   const [users, setUsers] = useState(null);
+  const [roles, setRoles] = useState(null);
   const [loadErr, setLoadErr] = useState("");
   const [showAdd, setShowAdd] = useState(false);
 
   async function load() {
     try {
-      const list = await apiGet("/users/");
+      const [list, roleList] = await Promise.all([apiGet("/users/"), apiGet("/roles/")]);
       setUsers(list);
+      setRoles(roleList);
       setLoadErr("");
     } catch (e) {
       setLoadErr(e.message || "Không tải được danh sách user.");
@@ -5912,9 +5930,9 @@ function UsersTab({ players, onCreateUser, onUpdateRole, onResetPassword, onDele
   }
   useEffect(() => { load(); }, []);
 
-  async function changeRole(userId, role) {
+  async function changeRole(userId, roleId) {
     try {
-      await onUpdateRole(userId, role);
+      await onUpdateRole(userId, roleId);
       await load();
     } catch (err) {
       alert(err.message || "Có lỗi khi đổi vai trò.");
@@ -5947,52 +5965,68 @@ function UsersTab({ players, onCreateUser, onUpdateRole, onResetPassword, onDele
 
   return (
     <div className="flex flex-col gap-4">
-      <div>
-        <button style={btnPrimary} onClick={() => setShowAdd(true)}>+ Thêm user</button>
-      </div>
-
-      {showAdd && (
-        <AddUserModal
-          players={players}
-          linkedPlayerIds={(users || []).filter((u) => u.player).map((u) => u.player)}
-          onClose={() => setShowAdd(false)}
-          onCreate={async (payload) => { await onCreateUser(payload); await load(); }}
-        />
+      {canManageRoles && (
+        <div className="flex gap-2">
+          <button style={subTab === "users" ? btnPrimary : btnGhost} onClick={() => setSubTab("users")}>Tài khoản</button>
+          <button style={subTab === "roles" ? btnPrimary : btnGhost} onClick={() => setSubTab("roles")}>Vai trò</button>
+        </div>
       )}
 
-      {loadErr && <EmptyState text={loadErr} />}
-
-      {users === null ? null : users.length === 0 ? (
-        <EmptyState text="Chưa có user nào." />
+      {subTab === "roles" && canManageRoles ? (
+        <RolesPanel onRolesChanged={load} />
       ) : (
-        <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14 }}>
-          {users.map((u, i) => (
-            <div key={u.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px", borderBottom: i < users.length - 1 ? `1px solid ${C.line}` : "none", flexWrap: "wrap", gap: 8 }}>
-              <div>
-                <div style={{ fontWeight: 700 }}>{u.username}</div>
-                {u.player_name && <div style={{ fontSize: 12, color: C.muted }}>Gắn với VĐV: {u.player_name}</div>}
-                {u.email && <div style={{ fontSize: 12, color: C.muted }}>{u.email}</div>}
-              </div>
-              <div className="flex items-center gap-2">
-                <select style={{ ...inputStyle, padding: "6px 10px", fontSize: 13 }} value={u.role} onChange={(e) => changeRole(u.id, e.target.value)}>
-                  {ROLE_OPTIONS.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
-                </select>
-                <button style={{ ...btnGhost, padding: "6px 12px", fontSize: 12.5 }} onClick={() => resetPassword(u.id, u.username)}>Đổi mật khẩu</button>
-                <button style={{ ...btnGhost, padding: "6px 12px", fontSize: 12.5, color: C.bad, borderColor: C.bad + "55" }} onClick={() => removeUser(u)}>Xóa</button>
-              </div>
+        <>
+          <div>
+            <button style={btnPrimary} onClick={() => setShowAdd(true)}>+ Thêm user</button>
+          </div>
+
+          {showAdd && (
+            <AddUserModal
+              players={players}
+              roles={roles || []}
+              linkedPlayerIds={(users || []).filter((u) => u.player).map((u) => u.player)}
+              onClose={() => setShowAdd(false)}
+              onCreate={async (payload) => { await onCreateUser(payload); await load(); }}
+            />
+          )}
+
+          {loadErr && <EmptyState text={loadErr} />}
+
+          {users === null ? null : users.length === 0 ? (
+            <EmptyState text="Chưa có user nào." />
+          ) : (
+            <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14 }}>
+              {users.map((u, i) => (
+                <div key={u.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px", borderBottom: i < users.length - 1 ? `1px solid ${C.line}` : "none", flexWrap: "wrap", gap: 8 }}>
+                  <div>
+                    <div style={{ fontWeight: 700 }}>{u.username}</div>
+                    {u.player_name && <div style={{ fontSize: 12, color: C.muted }}>Gắn với VĐV: {u.player_name}</div>}
+                    {u.email && <div style={{ fontSize: 12, color: C.muted }}>{u.email}</div>}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <select style={{ ...inputStyle, padding: "6px 10px", fontSize: 13 }} value={u.role_id ?? ""} onChange={(e) => changeRole(u.id, e.target.value)}>
+                      <option value="" disabled>— Chọn vai trò —</option>
+                      {(roles || []).map((r) => <option key={r.id} value={r.id}>{roleDisplayLabel(r.name)}</option>)}
+                    </select>
+                    <button style={{ ...btnGhost, padding: "6px 12px", fontSize: 12.5 }} onClick={() => resetPassword(u.id, u.username)}>Đổi mật khẩu</button>
+                    <button style={{ ...btnGhost, padding: "6px 12px", fontSize: 12.5, color: C.bad, borderColor: C.bad + "55" }} onClick={() => removeUser(u)}>Xóa</button>
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          )}
+        </>
       )}
     </div>
   );
 }
 
 /* ---------- Popup thêm user mới ---------- */
-function AddUserModal({ players, linkedPlayerIds, onClose, onCreate }) {
+function AddUserModal({ players, roles, linkedPlayerIds, onClose, onCreate }) {
+  const defaultRole = roles.find((r) => r.name === "NguoiDung") || roles[0];
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("sm@123456");
-  const [newRole, setNewRole] = useState("user");
+  const [newRole, setNewRole] = useState(defaultRole ? String(defaultRole.id) : "");
   const [playerId, setPlayerId] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -6030,7 +6064,7 @@ function AddUserModal({ players, linkedPlayerIds, onClose, onCreate }) {
         </Field>
         <Field label="Vai trò">
           <select style={inputStyle} value={newRole} onChange={(e) => setNewRole(e.target.value)}>
-            {ROLE_OPTIONS.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
+            {roles.map((r) => <option key={r.id} value={r.id}>{roleDisplayLabel(r.name)}</option>)}
           </select>
         </Field>
         <Field label="Tên VĐV (tuỳ chọn — gắn tài khoản với 1 VĐV)">
@@ -6042,6 +6076,185 @@ function AddUserModal({ players, linkedPlayerIds, onClose, onCreate }) {
           <button type="button" style={btnGhost} onClick={onClose}>Huỷ</button>
         </div>
       </form>
+    </div>
+  );
+}
+
+/* ---------- "Quản lý vai trò": Thêm/Sửa tên/Xóa vai trò + cây checkbox phân hệ cha-con ---------- */
+function RolesPanel({ onRolesChanged }) {
+  const [modulesCatalog, setModulesCatalog] = useState(null);
+  const [roles, setRoles] = useState(null);
+  const [loadErr, setLoadErr] = useState("");
+  const [editingRole, setEditingRole] = useState(null);
+  const [checked, setChecked] = useState(new Set());
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function load() {
+    try {
+      const [cat, rl] = await Promise.all([apiGet("/modules/"), apiGet("/roles/")]);
+      setModulesCatalog(cat);
+      setRoles(rl);
+      setLoadErr("");
+    } catch (e) {
+      setLoadErr(e.message || "Không tải được danh sách vai trò.");
+    }
+  }
+  useEffect(() => { load(); }, []);
+
+  const roots = (modulesCatalog || []).filter((m) => !m.parent);
+  const childrenOf = (id) => (modulesCatalog || []).filter((m) => m.parent === id);
+
+  function openEdit(role) {
+    setEditingRole(role);
+    setChecked(new Set(role.modules));
+    setError("");
+  }
+
+  function isChecked(mod) { return checked.has(mod.code); }
+  function isIndeterminate(mod) {
+    const kids = childrenOf(mod.id);
+    if (!kids.length) return false;
+    const n = kids.filter((k) => isChecked(k) || isIndeterminate(k)).length;
+    return n > 0 && n < kids.length;
+  }
+
+  function toggle(mod, nextChecked) {
+    setChecked((prev) => {
+      const next = new Set(prev);
+      const apply = (m, val) => {
+        if (val) next.add(m.code); else next.delete(m.code);
+        childrenOf(m.id).forEach((c) => apply(c, val));
+      };
+      apply(mod, nextChecked);
+      return next;
+    });
+  }
+
+  async function saveTree() {
+    setSaving(true); setError("");
+    try {
+      const updated = await apiPatchJSON(`/roles/${editingRole.id}/modules/`, { codes: Array.from(checked) });
+      setRoles((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      setEditingRole(null);
+      onRolesChanged?.();
+    } catch (e) {
+      setError(e.message || "Có lỗi khi lưu quyền.");
+    }
+    setSaving(false);
+  }
+
+  async function addRole() {
+    const name = window.prompt("Tên vai trò mới:");
+    if (!name || !name.trim()) return;
+    try {
+      const created = await apiPostJSON("/roles/", { name: name.trim() });
+      setRoles((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
+      onRolesChanged?.();
+    } catch (e) {
+      alert(e.message || "Có lỗi khi tạo vai trò.");
+    }
+  }
+
+  async function renameRole(role) {
+    const name = window.prompt("Đổi tên vai trò:", role.name);
+    if (!name || !name.trim() || name.trim() === role.name) return;
+    try {
+      const updated = await apiPatchJSON(`/roles/${role.id}/`, { name: name.trim() });
+      setRoles((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      onRolesChanged?.();
+    } catch (e) {
+      alert(e.message || "Có lỗi khi đổi tên vai trò.");
+    }
+  }
+
+  async function removeRole(role) {
+    if (role.user_count > 0) {
+      alert(`Không thể xóa — vai trò này đang gắn với ${role.user_count} tài khoản.`);
+      return;
+    }
+    if (!window.confirm(`Xóa vai trò "${role.name}"? Không thể hoàn tác.`)) return;
+    try {
+      await apiDelete(`/roles/${role.id}/`);
+      setRoles((prev) => prev.filter((r) => r.id !== role.id));
+      onRolesChanged?.();
+    } catch (e) {
+      alert(e.message || "Có lỗi khi xóa vai trò.");
+    }
+  }
+
+  function renderNode(mod, depth) {
+    const kids = childrenOf(mod.id);
+    const checkedState = isChecked(mod);
+    const indeterminate = !checkedState && isIndeterminate(mod);
+    return (
+      <div key={mod.id} style={{ marginLeft: depth * 20 }}>
+        <label className="flex items-center gap-2" style={{ padding: "4px 0", cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            checked={checkedState}
+            ref={(el) => { if (el) el.indeterminate = indeterminate; }}
+            onChange={(e) => toggle(mod, e.target.checked)}
+          />
+          <span style={{ fontWeight: kids.length ? 700 : 400 }}>{mod.label}</span>
+        </label>
+        {kids.map((k) => renderNode(k, depth + 1))}
+      </div>
+    );
+  }
+
+  if (loadErr) return <EmptyState text={loadErr} />;
+  if (roles === null || modulesCatalog === null) return null;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div>
+        <button style={btnPrimary} onClick={addRole}>+ Thêm vai trò</button>
+      </div>
+      <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14 }}>
+        {roles.map((r, i) => (
+          <div key={r.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px", borderBottom: i < roles.length - 1 ? `1px solid ${C.line}` : "none", flexWrap: "wrap", gap: 8 }}>
+            <div>
+              <div style={{ fontWeight: 700 }}>{roleDisplayLabel(r.name)}</div>
+              <div style={{ fontSize: 12, color: C.muted }}>{r.user_count} tài khoản · {r.modules.length} phân hệ được cấp</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button style={{ ...btnGhost, padding: "6px 12px", fontSize: 12.5 }} onClick={() => openEdit(r)}>Phân quyền</button>
+              <button style={{ ...btnGhost, padding: "6px 12px", fontSize: 12.5 }} onClick={() => renameRole(r)}>Đổi tên</button>
+              <button
+                style={{ ...btnGhost, padding: "6px 12px", fontSize: 12.5, color: C.bad, borderColor: C.bad + "55" }}
+                onClick={() => removeRole(r)}
+                title={r.user_count > 0 ? "Đang có tài khoản gắn vai trò này — không thể xóa" : ""}
+              >
+                Xóa
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {editingRole && (
+        <div
+          style={{ position: "fixed", inset: 0, background: "rgba(16,22,43,0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 60, padding: 16 }}
+          onClick={() => setEditingRole(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ background: C.surface, borderRadius: 14, padding: 24, width: "100%", maxWidth: 480, maxHeight: "85vh", overflowY: "auto" }}
+            className="flex flex-col gap-3"
+          >
+            <div style={{ fontSize: 18, fontWeight: 700, fontFamily: FONT_DISPLAY }}>
+              Phân quyền: {roleDisplayLabel(editingRole.name)}
+            </div>
+            <div>{roots.map((m) => renderNode(m, 0))}</div>
+            {error && <div style={{ color: C.bad, fontSize: 13 }}>{error}</div>}
+            <div className="flex gap-2" style={{ marginTop: 4 }}>
+              <button style={btnPrimary} disabled={saving} onClick={saveTree}>{saving ? "Đang lưu…" : "Lưu quyền"}</button>
+              <button style={btnGhost} onClick={() => setEditingRole(null)}>Huỷ</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
