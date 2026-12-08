@@ -4287,6 +4287,73 @@ function SeedGroupInput({ entry, onSave }) {
   );
 }
 
+/* ---------- Nút "Sắp xếp" (menu cha/con) cho bảng Danh sách chờ ---------- */
+const WAITLIST_SORT_CATS = [
+  { key: "created_at", label: "Ngày đăng ký" },
+  { key: "name", label: "Họ tên" },
+  { key: "rating", label: "Điểm" },
+];
+function WaitlistSortMenu({ sortKey, sortDir, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [openSub, setOpenSub] = useState(null);
+
+  function pick(key, dir) {
+    onChange(key, dir);
+    setOpen(false);
+    setOpenSub(null);
+  }
+
+  const activeCat = WAITLIST_SORT_CATS.find((c) => c.key === sortKey);
+  const currentLabel = activeCat ? `${activeCat.label}: ${sortDir === "asc" ? "A→Z" : "Z→A"}` : null;
+
+  return (
+    <div style={{ position: "relative" }}>
+      <button
+        type="button"
+        style={{ ...btnGhost, padding: "6px 14px", fontSize: 13 }}
+        onClick={() => setOpen((v) => !v)}
+      >
+        ⇅ Sắp xếp{currentLabel ? ` (${currentLabel})` : ""}
+      </button>
+      {open && (
+        <>
+          <div style={{ position: "fixed", inset: 0, zIndex: 39 }} onClick={() => { setOpen(false); setOpenSub(null); }} />
+          <div
+            style={{
+              position: "absolute", top: "100%", right: 0, marginTop: 8, background: C.surface,
+              borderRadius: 10, boxShadow: "0 8px 24px rgba(0,0,0,0.18)", zIndex: 40, minWidth: 190,
+            }}
+          >
+            {WAITLIST_SORT_CATS.map((cat) => (
+              <div key={cat.key} style={{ position: "relative" }} onMouseEnter={() => setOpenSub(cat.key)}>
+                <button
+                  type="button"
+                  onClick={() => setOpenSub((v) => (v === cat.key ? null : cat.key))}
+                  style={{ ...menuBtnStyle, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
+                >
+                  <span>{cat.label}</span>
+                  <span style={{ color: C.muted }}>›</span>
+                </button>
+                {openSub === cat.key && (
+                  <div
+                    style={{
+                      position: "absolute", top: 0, right: "100%", marginRight: 4, background: C.surface,
+                      borderRadius: 10, boxShadow: "0 8px 24px rgba(0,0,0,0.18)", overflow: "hidden", zIndex: 41, minWidth: 150,
+                    }}
+                  >
+                    <button type="button" style={menuBtnStyle} onClick={() => pick(cat.key, "asc")}>Từ A đến Z</button>
+                    <button type="button" style={menuBtnStyle} onClick={() => pick(cat.key, "desc")}>Từ Z đến A</button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function TournamentWaitlistModal({ tournament: t, players, canManage, onFetch, onAdd, onEdit, onDelete, onSelectPlayer, onClose }) {
   const [entries, setEntries] = useState(null);
   const [loadErr, setLoadErr] = useState("");
@@ -4296,6 +4363,8 @@ function TournamentWaitlistModal({ tournament: t, players, canManage, onFetch, o
   const [editPlayerId, setEditPlayerId] = useState("");
   const [editErr, setEditErr] = useState("");
   const [busyId, setBusyId] = useState(null); // entry đang xử lý (nút "Xác nhận"), tránh double-click
+  const [sortKey, setSortKey] = useState(null); // null = giữ nguyên thứ tự server trả về (mặc định)
+  const [sortDir, setSortDir] = useState("asc");
 
   async function load() {
     try {
@@ -4371,6 +4440,30 @@ function TournamentWaitlistModal({ tournament: t, players, canManage, onFetch, o
 
   const existingPlayerIds = (entries || []).map((e) => e.player);
 
+  // Sắp xếp hiển thị (chỉ phía client, không đổi dữ liệu/thứ tự lưu trên server).
+  // "Họ tên": lấy riêng từ cuối (Tên) của họ tên đầy đủ làm khóa so sánh — vd "Lê Thị Nở" -> "Nở".
+  const sortedEntries = useMemo(() => {
+    if (!entries || !sortKey) return entries;
+    const withMeta = entries.map((entry) => ({ entry, pl: players.find((p) => p.id === entry.player) }));
+    withMeta.sort((a, b) => {
+      let cmp = 0;
+      if (sortKey === "created_at") {
+        cmp = (a.entry.created_at || "").localeCompare(b.entry.created_at || "");
+      } else if (sortKey === "name") {
+        const givenName = (full) => { const parts = (full || "").trim().split(/\s+/); return parts[parts.length - 1] || ""; };
+        const nameA = givenName(a.pl ? a.pl.name : a.entry.player_name);
+        const nameB = givenName(b.pl ? b.pl.name : b.entry.player_name);
+        cmp = nameA.localeCompare(nameB, "vi", { sensitivity: "base" });
+      } else if (sortKey === "rating") {
+        const ra = a.pl ? a.pl.rating : -Infinity;
+        const rb = b.pl ? b.pl.rating : -Infinity;
+        cmp = ra - rb;
+      }
+      return sortDir === "asc" ? cmp : -cmp;
+    });
+    return withMeta.map((x) => x.entry);
+  }, [entries, players, sortKey, sortDir]);
+
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(16,22,43,0.55)", zIndex: 80, overflowY: "auto", padding: "3vh 10px" }}>
       <div style={{ background: C.bg, borderRadius: 16, maxWidth: 820, margin: "0 auto", padding: "16px 14px 22px" }} className="flex flex-col gap-4">
@@ -4407,6 +4500,14 @@ function TournamentWaitlistModal({ tournament: t, players, canManage, onFetch, o
             {entries.length === 0 ? (
               <EmptyState text="Chưa có ai đăng ký/được thêm vào danh sách chờ." />
             ) : (
+              <>
+                <div className="flex items-center justify-end">
+                  <WaitlistSortMenu
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    onChange={(key, dir) => { setSortKey(key); setSortDir(dir); }}
+                  />
+                </div>
               <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14, padding: "0 16px", overflowX: "auto" }}>
                 <table style={{ width: "100%", borderCollapse: "collapse" }}>
                   <thead>
@@ -4421,7 +4522,7 @@ function TournamentWaitlistModal({ tournament: t, players, canManage, onFetch, o
                     </tr>
                   </thead>
                   <tbody>
-                    {entries.map((entry, idx) => {
+                    {sortedEntries.map((entry, idx) => {
                       const isSelf = entry.source === "self";
                       const isEditing = canManage && !isSelf && editingId === entry.id;
                       const pl = players.find((p) => p.id === entry.player);
@@ -4501,6 +4602,7 @@ function TournamentWaitlistModal({ tournament: t, players, canManage, onFetch, o
                 </table>
                 {editErr && <div style={{ color: C.bad, fontSize: 13, padding: "8px" }}>{editErr}</div>}
               </div>
+              </>
             )}
           </>
         )}
