@@ -4157,8 +4157,10 @@ function KnockoutPanel({
 // canEnterResults: được Sửa/Xóa thành tích ĐÃ LƯU (chỉ phụ thuộc quyền + giải đã chốt điểm hay chưa —
 // KHÔNG phụ thuộc đã quá ngày hay chưa, giống hệt cách Sửa/Xóa trận đấu hoạt động — xem backend
 // edit_result/delete_result chỉ chặn theo tournament.rating_finalized).
-// canAddResults: được THÊM thành tích mới (thêm điều kiện isOpen — giải quá ngày/đã chốt thì không
-// thêm mới được nữa, giống cách thêm trận đấu mới cũng bị khóa khi giải đã quá ngày).
+// canAddResults: được THÊM thành tích mới — CHỈ phụ thuộc quyền + giải đã chốt điểm hay chưa, GIỐNG
+// canEnterResults, KHÔNG được thêm điều kiện isOpen (đã quá "Đến ngày"): nhập thành tích chung cuộc
+// chính là việc làm SAU KHI giải kết thúc, nên không được khóa theo ngày như thêm trận đấu mới — xem
+// backend enter_result, lý do DUY NHẤT bị chặn là tournament.rating_finalized.
 function TournamentResultsPanel({ tournament: t, data, canEnterResults, canAddResults, onAddResult, onEditResult, onDeleteResult }) {
   // Sắp xếp theo thứ tự Vô địch - Á quân - Hạng Ba - Tứ kết... (không phải theo thứ tự nhập liệu).
   const results = data.results
@@ -4944,7 +4946,7 @@ function TournamentManageModal({ tournament: t, data, perms, handlers, onClose }
         {/* Thành tích hiển thị CỐ ĐỊNH ngay dưới thông tin giải (không còn là tab riêng) — chỉ hiện
            với khách/VĐV xem khi đã có thành tích; với Admin/Quản lý giải thì luôn hiện để nhập liệu. */}
         <TournamentResultsPanel
-          tournament={t} data={data} canEnterResults={perms.canEnterResults} canAddResults={perms.canEnterResults && isOpen}
+          tournament={t} data={data} canEnterResults={perms.canEnterResults} canAddResults={perms.canEnterResults && !t.rating_finalized}
           onAddResult={handlers.onAddResult} onEditResult={handlers.onEditResult} onDeleteResult={handlers.onDeleteResult}
         />
 
