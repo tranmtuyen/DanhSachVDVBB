@@ -2879,12 +2879,23 @@ function namesOf(ids, players) {
   return ids.filter(Boolean).map((id) => players.find((p) => p.id === id)?.name).filter(Boolean);
 }
 
-/* Xếp hạng trong bảng: nhiều trận thắng hơn → hiệu số ván → điểm rating */
+/* Xếp hạng trong bảng, theo đúng thứ tự ưu tiên:
+   1) Số trận thắng (W) — nhiều hơn xếp trên.
+   2) Đối đầu trực tiếp — CHỈ tính thắng/thua giữa các VĐV cùng số trận thắng (cùng "bucket") với nhau,
+      bỏ qua kết quả với các VĐV khác bucket. Nếu từ 3 VĐV trở lên cùng bucket, đây là một mini vòng
+      tròn nội bộ (ai thắng nhiều trận nội bộ hơn xếp trên).
+   3) Nếu vẫn bằng nhau (kể cả trường hợp đối đầu trực tiếp tạo thành vòng tròn hòa, vd A thắng B,
+      B thắng C, C thắng A) → xét hiệu số ván (thắng − thua), nhưng CŨNG CHỈ cộng dồn ván đấu giữa các
+      VĐV trong cùng bucket đó, bỏ hiệu số ván với VĐV ở bucket khác.
+   4) Nếu vẫn bằng nhau ở cả 3 tiêu chí trên → ĐỒNG HẠNG (không phân định thêm, không dùng điểm rating).
+   Đánh số thứ hạng kiểu thể thao: đồng hạng thì cùng số, người xếp kế tiếp nhảy đúng theo vị trí dòng
+   (vd 2 người đồng hạng #2 thì người kế tiếp là #4, không phải #3). */
 function groupStandings(group, matches, players) {
   const rows = group.players
     .map((id) => ({ id, player: players.find((p) => p.id === id), w: 0, l: 0, sw: 0, sl: 0 }))
     .filter((r) => r.player);
-  matches.filter((m) => m.group === group.id && m.status === "completed").forEach((m) => {
+  const completed = matches.filter((m) => m.group === group.id && m.status === "completed");
+  completed.forEach((m) => {
     const aWon = m.winner_side === "A";
     [m.player_a, m.player_a2].filter(Boolean).forEach((id) => {
       const r = rows.find((x) => x.id === id);
@@ -2895,8 +2906,42 @@ function groupStandings(group, matches, players) {
       if (r) { aWon ? r.l++ : r.w++; r.sw += m.sets_b; r.sl += m.sets_a; }
     });
   });
-  rows.sort((x, y) => y.w - x.w || (y.sw - y.sl) - (x.sw - x.sl) || y.player.rating - x.player.rating);
-  return rows;
+
+  // Gom theo số trận thắng (tiêu chí #1), W giảm dần.
+  const winCounts = Array.from(new Set(rows.map((r) => r.w))).sort((a, b) => b - a);
+  const ordered = [];
+  winCounts.forEach((w) => {
+    const bucket = rows.filter((r) => r.w === w);
+    const bucketIds = new Set(bucket.map((r) => r.id));
+    // Tiêu chí #2 + #3: chỉ tính trên các trận mà CẢ HAI bên đều thuộc cùng bucket này.
+    bucket.forEach((r) => { r._h2hW = 0; r._h2hSw = 0; r._h2hSl = 0; });
+    completed.forEach((m) => {
+      const aIds = [m.player_a, m.player_a2].filter(Boolean);
+      const bIds = [m.player_b, m.player_b2].filter(Boolean);
+      if (!aIds.some((id) => bucketIds.has(id)) || !bIds.some((id) => bucketIds.has(id))) return;
+      const aWon = m.winner_side === "A";
+      aIds.forEach((id) => {
+        const r = bucket.find((x) => x.id === id);
+        if (r) { if (aWon) r._h2hW++; r._h2hSw += m.sets_a; r._h2hSl += m.sets_b; }
+      });
+      bIds.forEach((id) => {
+        const r = bucket.find((x) => x.id === id);
+        if (r) { if (!aWon) r._h2hW++; r._h2hSw += m.sets_b; r._h2hSl += m.sets_a; }
+      });
+    });
+    bucket.sort((x, y) => y._h2hW - x._h2hW || (y._h2hSw - y._h2hSl) - (x._h2hSw - x._h2hSl));
+    ordered.push(...bucket);
+  });
+
+  // Đánh thứ hạng kiểu thể thao (đồng hạng thì cùng số, số kế tiếp nhảy theo vị trí dòng).
+  let rank = 0;
+  ordered.forEach((r, idx) => {
+    const p = ordered[idx - 1];
+    const tiedWithPrev = p && p.w === r.w && p._h2hW === r._h2hW && (p._h2hSw - p._h2hSl) === (r._h2hSw - r._h2hSl);
+    rank = tiedWithPrev ? rank : idx + 1;
+    r.rank = rank;
+  });
+  return ordered;
 }
 
 /* ---------- Thẻ 1 bảng đấu (giao diện dạng lưới, giống mẫu "Bảng A") ---------- */
@@ -3005,9 +3050,9 @@ function GroupCard({
       {rows.length === 0 ? (
         <div style={{ padding: "14px", fontSize: 13, color: C.muted }}>Chưa có VĐV trong bảng này.</div>
       ) : (
-        rows.map((r, i) => (
+        rows.map((r) => (
           <div key={r.id} className="flex items-center gap-3" style={{ padding: "10px 14px", borderTop: `1px solid ${C.line}` }}>
-            <span className="tabular" style={{ width: 30, fontStyle: "italic", fontWeight: 800, color: i === 0 ? C.accent : C.muted }}>#{i + 1}</span>
+            <span className="tabular" style={{ width: 30, fontStyle: "italic", fontWeight: 800, color: r.rank === 1 ? C.accent : C.muted }}>#{r.rank}</span>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontWeight: 700, color: C.nameColor, overflowWrap: "anywhere" }}>
                 <NameWithNickname name={r.player.name} nickname={r.player.nickname} />
