@@ -680,9 +680,9 @@ export default function App() {
     apiPostNoContent("/site-visits/ping/").catch(() => {});
   }, []);
   useEffect(() => {
-    if (role !== "admin") { setSiteVisitTotal(null); return; }
+    if (!hasModule("site_visits")) { setSiteVisitTotal(null); return; }
     apiGet("/site-visits/total/").then((d) => setSiteVisitTotal(d.total)).catch(() => {});
-  }, [role]);
+  }, [modules]);
 
   const pendingConfirmForMe = useMemo(() => {
     if (!currentUser?.player_id) return [];
