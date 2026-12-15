@@ -1016,6 +1016,15 @@ export default function App() {
   const canManageUsers = hasModule("users");
   const canManageRanking = hasModule("ranking_config");
   const canViewSiteVisits = hasModule("site_visits");
+  // Các cờ quyền tách riêng dưới đây — TRƯỚC ĐÂY bị gộp nhầm chung với canEnterResults/canEnterMatches/
+  // canManageMatches (vd "Quản lý bảng đấu" bị gán chung với "Nhập thành tích") khiến vai trò tùy chỉnh
+  // cấp module này mà không cấp module kia sẽ hiện/ẩn nút sai với quyền backend thực sự yêu cầu.
+  const canManageGroupsFlag = hasModule("groups.manage");
+  const canManageWaitlistFlag = hasModule("waitlist.manage");
+  const canAddMediaFlag = hasModule("media.add");
+  const canDeleteMediaFlag = hasModule("media.delete");
+  const canGenerateBracketFlag = hasModule("bracket.create");
+  const canManageBracketFlag = hasModule("bracket.manage");
 
   const visibleTabs = [
     { id: "leaderboard", label: "Bảng xếp hạng", icon: "leaderboard", show: true },
@@ -1192,6 +1201,8 @@ export default function App() {
             canManage={canManagePlayers}
             canManageMatches={canManageMatches}
             canEnterMatches={canEnterMatches}
+            canAddMedia={canAddMediaFlag}
+            canDeleteMedia={canDeleteMediaFlag}
             onEdit={editPlayer}
             onDeletePlayer={deletePlayer}
             onEditMatch={editMatch}
@@ -1265,6 +1276,9 @@ export default function App() {
             <TournamentsTab
               data={data} canCreate={canManageTournaments} canEnterResults={canEnterResults} canEnterMatches={canEnterMatches} canManageMatches={canManageMatches}
               canDeleteTournament={canDeleteTournamentFlag}
+              canManageGroups={canManageGroupsFlag} canManageWaitlist={canManageWaitlistFlag}
+              canAddMedia={canAddMediaFlag} canDeleteMedia={canDeleteMediaFlag}
+              canGenerateBracket={canGenerateBracketFlag} canManageBracket={canManageBracketFlag}
               onAddTournament={addTournament} onEditTournament={editTournament} onDeleteTournament={deleteTournament} onAddResult={addResult}
               onEditResult={editResult} onDeleteResult={deleteResult}
               onAddMatch={addMatch} onEditMatch={editMatch} onDeleteMatch={deleteMatch}
@@ -1283,7 +1297,7 @@ export default function App() {
 
           {tab === "friendly" && (
             <FriendlyMatchesTab
-              data={data} canManage={canManageMatches} canAddMedia={canEnterMatches}
+              data={data} canManage={canManageMatches} canAddMedia={canAddMediaFlag} canDeleteMedia={canDeleteMediaFlag}
               canAddMatch={canEnterMatches} onAddMatch={addMatch}
               onEditMatch={editMatch} onDeleteMatch={deleteMatch}
               currentUser={currentUser} onConfirmMatch={confirmFriendlyMatch} onRejectMatch={rejectFriendlyMatch}
@@ -1652,7 +1666,7 @@ function AchievementRow({ result: r, tournament, otherNames, isLast }) {
   );
 }
 
-function PlayerDetail({ player, history, matches, tournaments, results, allPlayers, canManage, canManageMatches, canEnterMatches, onEdit, onDeletePlayer, onEditMatch, onDeleteMatch, onBack }) {
+function PlayerDetail({ player, history, matches, tournaments, results, allPlayers, canManage, canManageMatches, canEnterMatches, canAddMedia, canDeleteMedia, onEdit, onDeletePlayer, onEditMatch, onDeleteMatch, onBack }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(player.name);
   const [nickname, setNickname] = useState(player.nickname || "");
@@ -1837,7 +1851,8 @@ function PlayerDetail({ player, history, matches, tournaments, results, allPlaye
                       match={linkedMatch}
                       data={{ players: allPlayers, tournaments }}
                       canManage={canManageMatches}
-                      canAddMedia={canEnterMatches}
+                      canAddMedia={canAddMedia}
+                      canDeleteMedia={canDeleteMedia}
                       onEditMatch={onEditMatch}
                       onDeleteMatch={onDeleteMatch}
                       showDate
@@ -2171,7 +2186,7 @@ function PhotoLightbox({ url, alt, onClose }) {
 }
 
 /* ---------- Match row (dùng chung: có thể sửa/xóa) ---------- */
-function MatchRow({ match: m, data, canManage, canAddMedia, onEditMatch, onDeleteMatch, showDate, perspectivePlayerId, stageBadge, currentUser, onConfirmMatch, onRejectMatch }) {
+function MatchRow({ match: m, data, canManage, canAddMedia, canDeleteMedia, onEditMatch, onDeleteMatch, showDate, perspectivePlayerId, stageBadge, currentUser, onConfirmMatch, onRejectMatch }) {
   const isDoubles = m.mode === "doi";
   const [editing, setEditing] = useState(false);
   const [showMedia, setShowMedia] = useState(false);
@@ -2398,7 +2413,7 @@ function MatchRow({ match: m, data, canManage, canAddMedia, onEditMatch, onDelet
       </div>
       {showMedia && (
         <MatchMediaModal
-          matchId={m.id} canAdd={canAddMedia} canDelete={canManage}
+          matchId={m.id} canAdd={canAddMedia} canDelete={canDeleteMedia}
           onClose={() => setShowMedia(false)}
           onCountChange={setMediaCountOverride}
         />
@@ -2597,6 +2612,7 @@ function MatchMediaModal({ matchId, canAdd, canDelete, onClose, onCountChange })
 /* ---------- Tournaments ---------- */
 function TournamentsTab({
   data, canCreate, canEnterResults, canEnterMatches, canManageMatches, canDeleteTournament,
+  canManageGroups, canManageWaitlist, canAddMedia, canDeleteMedia, canGenerateBracket, canManageBracket,
   onAddTournament, onEditTournament, onDeleteTournament, onAddResult,
   onEditResult, onDeleteResult, onAddMatch, onEditMatch, onDeleteMatch,
   onAddGroup, onUpdateGroup, onDeleteGroup, onGenerateBracket, onDeleteBracket, onRenameKnockoutRound,
@@ -2695,6 +2711,9 @@ function TournamentsTab({
               expanded={expanded === t.id} onToggle={() => setExpanded(expanded === t.id ? null : t.id)}
               canEnterResults={canEnterResults} canEnterMatches={canEnterMatches} canManageMatches={canManageMatches}
               canDeleteTournament={canDeleteTournament} canManageTournaments={canCreate}
+              canManageGroups={canManageGroups} canManageWaitlist={canManageWaitlist}
+              canAddMedia={canAddMedia} canDeleteMedia={canDeleteMedia}
+              canGenerateBracket={canGenerateBracket} canManageBracket={canManageBracket}
               onEditTournament={onEditTournament} onDeleteTournament={onDeleteTournament} onAddResult={onAddResult}
               onEditResult={onEditResult} onDeleteResult={onDeleteResult}
               onAddMatch={onAddMatch} onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch}
@@ -2946,7 +2965,7 @@ function groupStandings(group, matches, players) {
 
 /* ---------- Thẻ 1 bảng đấu (giao diện dạng lưới, giống mẫu "Bảng A") ---------- */
 function GroupCard({
-  group, tournamentGroups, matches, players, canManage, onUpdate, onDelete, canEditMatches, canAddMedia, onEditMatch, onDeleteMatch,
+  group, tournamentGroups, matches, players, canManage, onUpdate, onDelete, canEditMatches, canAddMedia, canDeleteMedia, onEditMatch, onDeleteMatch,
   canPrintRecord, onPrintGroupRecord, onScheduleGroup,
 }) {
   const [editing, setEditing] = useState(false);
@@ -3121,7 +3140,7 @@ function GroupCard({
           <div className="tt-matchlist" style={{ padding: "0 14px 6px" }}>
             {groupMatches.map((m) => (
               <MatchRow
-                key={m.id} match={m} data={matchData} canManage={canEditMatches} canAddMedia={canAddMedia}
+                key={m.id} match={m} data={matchData} canManage={canEditMatches} canAddMedia={canAddMedia} canDeleteMedia={canDeleteMedia}
                 onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch} showDate
               />
             ))}
@@ -3327,7 +3346,7 @@ function BracketMatchCard({ match: m, players }) {
 
 /* ---------- Tab "Bảng đấu" ---------- */
 function GroupsPanel({
-  tournament, data, canManageGroups, canEnterMatch, canEditMatches, onAddGroup, onUpdateGroup, onDeleteGroup, onAddMatch, onEditMatch, onDeleteMatch,
+  tournament, data, canManageGroups, canEnterMatch, canEditMatches, canAddMedia, canDeleteMedia, onAddGroup, onUpdateGroup, onDeleteGroup, onAddMatch, onEditMatch, onDeleteMatch,
   canDrawGroups, onDrawGroups, onUndoDraw, onRefreshData, onFetchWaitlist, onPrintGroupRecord, canPrintRecord,
   onScheduleGroup,
 }) {
@@ -3394,7 +3413,7 @@ function GroupsPanel({
             <GroupCard
               key={g.id} group={g} tournamentGroups={groups} matches={tMatches} players={data.players}
               canManage={canManageGroups} onUpdate={onUpdateGroup} onDelete={onDeleteGroup}
-              canEditMatches={canEditMatches} canAddMedia={canEnterMatch} onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch}
+              canEditMatches={canEditMatches} canAddMedia={canAddMedia} canDeleteMedia={canDeleteMedia} onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch}
               canPrintRecord={canPrintRecord} onPrintGroupRecord={onPrintGroupRecord} onScheduleGroup={onScheduleGroup}
             />
           ))}
@@ -3412,7 +3431,7 @@ function GroupsPanel({
           <div style={{ fontWeight: 700, fontSize: 15, marginTop: 4 }}>Trận chưa phân vòng/bảng ({unassigned.length})</div>
           <div className="tt-matchlist" style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14, padding: "6px 16px" }}>
             {unassigned.map((m) => (
-              <MatchRow key={m.id} match={m} data={data} canManage={canEditMatches} canAddMedia={canEnterMatch} onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch} showDate={false} />
+              <MatchRow key={m.id} match={m} data={data} canManage={canEditMatches} canAddMedia={canAddMedia} canDeleteMedia={canDeleteMedia} onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch} showDate={false} />
             ))}
           </div>
         </>
@@ -3775,7 +3794,7 @@ function GenerateBracketForm({ onGenerate }) {
 }
 
 /* ---------- Sơ đồ cũ (trước khi có tính năng này): chỉ xem/sửa/xóa, không tạo trận mới kiểu này nữa ---------- */
-function LegacyKnockoutView({ matches, data, canEditMatches, canAddMedia, onEditMatch, onDeleteMatch }) {
+function LegacyKnockoutView({ matches, data, canEditMatches, canAddMedia, canDeleteMedia, onEditMatch, onDeleteMatch }) {
   const byStage = (s) => matches.filter((m) => m.stage === s).sort((x, y) => x.id - y.id);
   const minIdOf = (s) => Math.min(...matches.filter((m) => m.stage === s).map((m) => m.id));
   const customStages = [...new Set(matches.map((m) => m.stage))]
@@ -3806,7 +3825,7 @@ function LegacyKnockoutView({ matches, data, canEditMatches, canAddMedia, onEdit
           <div className="tt-matchlist" style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14, padding: "6px 16px" }}>
             {[...matches].sort((x, y) => stageOrder.indexOf(x.stage) - stageOrder.indexOf(y.stage) || x.id - y.id).map((m) => (
               <MatchRow
-                key={m.id} match={m} data={data} canManage canAddMedia={canAddMedia} onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch}
+                key={m.id} match={m} data={data} canManage canAddMedia={canAddMedia} canDeleteMedia={canDeleteMedia} onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch}
                 showDate={false} stageBadge={{ text: stageLabel(m.stage), color: C.accent }}
               />
             ))}
@@ -4062,7 +4081,7 @@ function SlotFillModal({ slot, players, suggested, excludeIds, onClose, onSetBye
 
 /* ---------- Tab "Vòng loại trực tiếp" (sơ đồ nhánh đấu) ---------- */
 function KnockoutPanel({
-  tournament, data, canGenerateBracket, canEnterMatch, canEditMatches,
+  tournament, data, canGenerateBracket, canEnterMatch, canEditMatches, canManageBracket, canAddMedia, canDeleteMedia,
   onAddMatch, onEditMatch, onDeleteMatch,
   onGenerateBracket, onDeleteBracket, onRenameKnockoutRound, onSetSlotBye, onSetSlotMatch, onClearSlot,
 }) {
@@ -4078,7 +4097,7 @@ function KnockoutPanel({
         <div style={{ fontWeight: 700, fontSize: 15 }}>Vòng loại trực tiếp</div>
         {canGenerateBracket && <GenerateBracketForm onGenerate={(size) => onGenerateBracket(tournament.id, size)} />}
         {legacyMatches.length > 0 ? (
-          <LegacyKnockoutView matches={legacyMatches} data={data} canEditMatches={canEditMatches} canAddMedia={canEnterMatch} onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch} />
+          <LegacyKnockoutView matches={legacyMatches} data={data} canEditMatches={canEditMatches} canAddMedia={canAddMedia} canDeleteMedia={canDeleteMedia} onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch} />
         ) : (
           !canGenerateBracket && <EmptyState text="Giải đấu này chưa có sơ đồ vòng loại trực tiếp." />
         )}
@@ -4098,7 +4117,7 @@ function KnockoutPanel({
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between" style={{ flexWrap: "wrap", gap: 8 }}>
         <div style={{ fontWeight: 700, fontSize: 15 }}>Sơ đồ vòng loại trực tiếp</div>
-        {canEditMatches && (
+        {canManageBracket && (
           <button
             type="button" style={{ ...btnGhost, color: C.bad, borderColor: C.bad + "55" }}
             onClick={async () => {
@@ -4125,7 +4144,7 @@ function KnockoutPanel({
               <div style={{ fontSize: 11.5, fontWeight: 800, color: r === finalRound ? C.accent : C.muted, textTransform: "uppercase", letterSpacing: 0.5 }}>
                 {slotsOf(r)[0]?.stage_name}
               </div>
-              {canEditMatches && renamingRound !== r && (
+              {canManageBracket && renamingRound !== r && (
                 <button
                   type="button" aria-label="Đổi tên vòng"
                   onClick={() => { setRenamingRound(r); setRenameValue(slotsOf(r)[0]?.stage_name || ""); }}
@@ -4191,7 +4210,7 @@ function KnockoutPanel({
           <div className="tt-matchlist" style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14, padding: "6px 16px" }}>
             {managedMatches.sort((x, y) => x.id - y.id).map((m) => (
               <MatchRow
-                key={m.id} match={m} data={data} canManage canAddMedia={canEnterMatch} onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch}
+                key={m.id} match={m} data={data} canManage canAddMedia={canAddMedia} canDeleteMedia={canDeleteMedia} onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch}
                 showDate={false} stageBadge={{ text: m.__stage, color: C.accent }}
               />
             ))}
@@ -5021,7 +5040,8 @@ function TournamentManageModal({ tournament: t, data, perms, handlers, onClose }
         {tab === "groups" && (
           <GroupsPanel
             tournament={t} data={data}
-            canManageGroups={perms.canEnterResults && isOpen} canEnterMatch={perms.canEnterMatches && isOpen} canEditMatches={perms.canManageMatches}
+            canManageGroups={perms.canManageGroups && isOpen} canEnterMatch={perms.canEnterMatches && isOpen} canEditMatches={perms.canManageMatches}
+            canAddMedia={perms.canAddMedia && isOpen} canDeleteMedia={perms.canDeleteMedia}
             onAddGroup={handlers.onAddGroup} onUpdateGroup={handlers.onUpdateGroup} onDeleteGroup={handlers.onDeleteGroup}
             onAddMatch={handlers.onAddMatch} onEditMatch={handlers.onEditMatch} onDeleteMatch={handlers.onDeleteMatch}
             canDrawGroups={perms.canDrawGroups && isOpen}
@@ -5033,7 +5053,8 @@ function TournamentManageModal({ tournament: t, data, perms, handlers, onClose }
         {tab === "knockout" && (
           <KnockoutPanel
             tournament={t} data={data}
-            canGenerateBracket={perms.canEnterResults} canEnterMatch={perms.canEnterMatches && isOpen} canEditMatches={perms.canManageMatches}
+            canGenerateBracket={perms.canGenerateBracket} canEnterMatch={perms.canEnterMatches && isOpen} canEditMatches={perms.canManageMatches}
+            canManageBracket={perms.canManageBracket} canAddMedia={perms.canAddMedia} canDeleteMedia={perms.canDeleteMedia}
             onAddMatch={handlers.onAddMatch} onEditMatch={handlers.onEditMatch} onDeleteMatch={handlers.onDeleteMatch}
             onGenerateBracket={handlers.onGenerateBracket} onDeleteBracket={handlers.onDeleteBracket} onRenameKnockoutRound={handlers.onRenameKnockoutRound}
             onSetSlotBye={handlers.onSetSlotBye} onSetSlotMatch={handlers.onSetSlotMatch} onClearSlot={handlers.onClearSlot}
@@ -5048,6 +5069,7 @@ function TournamentManageModal({ tournament: t, data, perms, handlers, onClose }
 function TournamentCard({
   tournament: t, data, expanded, onToggle, canEnterResults, canEnterMatches, canManageMatches, canDeleteTournament,
   canManageTournaments,
+  canManageGroups, canManageWaitlist, canAddMedia, canDeleteMedia, canGenerateBracket, canManageBracket,
   onEditTournament, onDeleteTournament, onAddResult, onEditResult, onDeleteResult, onAddMatch, onEditMatch, onDeleteMatch,
   onAddGroup, onUpdateGroup, onDeleteGroup, onGenerateBracket, onDeleteBracket, onRenameKnockoutRound,
   onSetSlotBye, onSetSlotMatch, onClearSlot,
@@ -5185,7 +5207,10 @@ function TournamentCard({
       {showManage && (
         <TournamentManageModal
           tournament={t} data={data} onClose={() => setShowManage(false)}
-          perms={{ canManage, canEnterResults, canEnterMatches, canManageMatches, canDrawGroups }}
+          perms={{
+            canManage, canEnterResults, canEnterMatches, canManageMatches, canDrawGroups,
+            canManageGroups, canManageWaitlist, canAddMedia, canDeleteMedia, canGenerateBracket, canManageBracket,
+          }}
           handlers={{
             onAddGroup, onUpdateGroup, onDeleteGroup, onAddMatch, onEditMatch, onDeleteMatch, onAddResult, onEditResult, onDeleteResult,
             onGenerateBracket, onDeleteBracket, onRenameKnockoutRound, onSetSlotBye, onSetSlotMatch, onClearSlot,
@@ -5196,7 +5221,7 @@ function TournamentCard({
 
       {showWaitlist && (
         <TournamentWaitlistModal
-          tournament={t} players={data.players} canManage={canEnterResults}
+          tournament={t} players={data.players} canManage={canManageWaitlist}
           onFetch={onFetchWaitlist} onAdd={onAddWaitlistEntry} onEdit={onUpdateWaitlistEntry} onDelete={onDeleteWaitlistEntry}
           onSelectPlayer={onSelectPlayer}
           onClose={() => setShowWaitlist(false)}
@@ -5471,7 +5496,7 @@ function FriendlyMatchEntryForm({ players, handicapRules, onAddMatch }) {
 }
 
 /* ---------- Friendly matches log ---------- */
-function FriendlyMatchesTab({ data, canManage, canAddMedia, canAddMatch, onAddMatch, onEditMatch, onDeleteMatch, currentUser, onConfirmMatch, onRejectMatch }) {
+function FriendlyMatchesTab({ data, canManage, canAddMedia, canDeleteMedia, canAddMatch, onAddMatch, onEditMatch, onDeleteMatch, currentUser, onConfirmMatch, onRejectMatch }) {
   const [yearFilter, setYearFilter] = useState("all");
 
   const allFriendly = useMemo(
@@ -5507,7 +5532,7 @@ function FriendlyMatchesTab({ data, canManage, canAddMedia, canAddMatch, onAddMa
             <div className="tt-matchlist" style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14, padding: "0 16px" }}>
               {friendly.map((m) => (
                 <MatchRow
-                  key={m.id} match={m} data={data} canManage={canManage} canAddMedia={canAddMedia}
+                  key={m.id} match={m} data={data} canManage={canManage} canAddMedia={canAddMedia} canDeleteMedia={canDeleteMedia}
                   onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch} showDate
                   currentUser={currentUser} onConfirmMatch={onConfirmMatch} onRejectMatch={onRejectMatch}
                 />
