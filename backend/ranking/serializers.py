@@ -325,7 +325,15 @@ class MatchUpdateSerializer(serializers.Serializer):
     player_b2 = serializers.PrimaryKeyRelatedField(queryset=Player.objects.all(), required=False, allow_null=True)
     sets_a = serializers.IntegerField(min_value=0, required=False, allow_null=True)
     sets_b = serializers.IntegerField(min_value=0, required=False, allow_null=True)
+    handicap_a = serializers.CharField(required=False, allow_blank=True, default="", max_length=20)
+    handicap_b = serializers.CharField(required=False, allow_blank=True, default="", max_length=20)
     date = serializers.DateField(required=False)
+
+    def validate_handicap_a(self, value):
+        return _clean_handicap(value)
+
+    def validate_handicap_b(self, value):
+        return _clean_handicap(value)
 
     def validate(self, data):
         sets_a, sets_b = data.get("sets_a"), data.get("sets_b")

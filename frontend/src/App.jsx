@@ -898,12 +898,14 @@ export default function App() {
     await refreshAll();
   }
 
-  async function editMatch(matchId, { playerAId, playerBId, playerA2Id, playerB2Id, setsA, setsB, date }) {
+  async function editMatch(matchId, { playerAId, playerBId, playerA2Id, playerB2Id, setsA, setsB, date, handicapA, handicapB }) {
     await apiPatchJSON(`/matches/${matchId}/`, {
       player_a: playerAId, player_b: playerBId,
       player_a2: playerA2Id || null, player_b2: playerB2Id || null,
       sets_a: setsA, sets_b: setsB,
       ...(date ? { date } : {}),
+      ...(handicapA !== undefined ? { handicap_a: (handicapA || "").trim() } : {}),
+      ...(handicapB !== undefined ? { handicap_b: (handicapB || "").trim() } : {}),
     });
     await refreshAll();
   }
@@ -1203,6 +1205,7 @@ export default function App() {
             canEnterMatches={canEnterMatches}
             canAddMedia={canAddMediaFlag}
             canDeleteMedia={canDeleteMediaFlag}
+            handicapRules={handicapRules}
             onEdit={editPlayer}
             onDeletePlayer={deletePlayer}
             onEditMatch={editMatch}
@@ -1666,7 +1669,7 @@ function AchievementRow({ result: r, tournament, otherNames, isLast }) {
   );
 }
 
-function PlayerDetail({ player, history, matches, tournaments, results, allPlayers, canManage, canManageMatches, canEnterMatches, canAddMedia, canDeleteMedia, onEdit, onDeletePlayer, onEditMatch, onDeleteMatch, onBack }) {
+function PlayerDetail({ player, history, matches, tournaments, results, allPlayers, canManage, canManageMatches, canEnterMatches, canAddMedia, canDeleteMedia, handicapRules, onEdit, onDeletePlayer, onEditMatch, onDeleteMatch, onBack }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(player.name);
   const [nickname, setNickname] = useState(player.nickname || "");
@@ -1849,7 +1852,7 @@ function PlayerDetail({ player, history, matches, tournaments, results, allPlaye
                   <div key={h.id} className="tt-matchlist" style={{ padding: "0 16px", borderBottom: i < arr.length - 1 ? `1px solid ${C.line}` : "none" }}>
                     <MatchRow
                       match={linkedMatch}
-                      data={{ players: allPlayers, tournaments }}
+                      data={{ players: allPlayers, tournaments, handicapRules }}
                       canManage={canManageMatches}
                       canAddMedia={canAddMedia}
                       canDeleteMedia={canDeleteMedia}
@@ -2201,7 +2204,14 @@ function MatchRow({ match: m, data, canManage, canAddMedia, canDeleteMedia, onEd
   const [setsA, setSetsA] = useState(m.sets_a);
   const [setsB, setSetsB] = useState(m.sets_b);
   const [date, setDate] = useState(m.date);
+  const [handicapA, setHandicapA] = useState(m.handicap_a || "");
+  const [handicapB, setHandicapB] = useState(m.handicap_b || "");
   const [error, setError] = useState("");
+
+  // Loại giải đấu dùng để quyết định có cho gợi ý điểm chấp tự động hay không khi sửa trận
+  // (trận "giao hữu" không gắn vào giải nào vẫn tính như loại "giao_huu").
+  const editTournament = m.tournament ? data.tournaments?.find((tt) => tt.id === m.tournament) : null;
+  const handicapTournamentType = m.tournament ? editTournament?.type : "giao_huu";
 
   const pA = data.players.find((p) => p.id === m.player_a);
   const pB = data.players.find((p) => p.id === m.player_b);
@@ -2255,13 +2265,15 @@ function MatchRow({ match: m, data, canManage, canAddMedia, canDeleteMedia, onEd
     if (scoreProvided && Number(setsA) === Number(setsB)) return;
     const finalSetsA = scoreProvided ? Number(setsA) : null;
     const finalSetsB = scoreProvided ? Number(setsB) : null;
+    if (handicapA.trim() && !HANDICAP_FORMAT_RE.test(handicapA.trim())) { setError("Điểm chấp VĐV/Đội A không đúng định dạng (VD: 2-0-2)."); return; }
+    if (handicapB.trim() && !HANDICAP_FORMAT_RE.test(handicapB.trim())) { setError("Điểm chấp VĐV/Đội B không đúng định dạng (VD: 2-0-2)."); return; }
     try {
       if (isDoubles) {
         if (!playerAId || !playerA2Id || !playerBId || !playerB2Id) return;
-        await onEditMatch(m.id, { playerAId: Number(playerAId), playerA2Id: Number(playerA2Id), playerBId: Number(playerBId), playerB2Id: Number(playerB2Id), setsA: finalSetsA, setsB: finalSetsB, date });
+        await onEditMatch(m.id, { playerAId: Number(playerAId), playerA2Id: Number(playerA2Id), playerBId: Number(playerBId), playerB2Id: Number(playerB2Id), setsA: finalSetsA, setsB: finalSetsB, date, handicapA: handicapA.trim(), handicapB: handicapB.trim() });
       } else {
         if (!playerAId || !playerBId || playerAId === playerBId) return;
-        await onEditMatch(m.id, { playerAId: Number(playerAId), playerBId: Number(playerBId), setsA: finalSetsA, setsB: finalSetsB, date });
+        await onEditMatch(m.id, { playerAId: Number(playerAId), playerBId: Number(playerBId), setsA: finalSetsA, setsB: finalSetsB, date, handicapA: handicapA.trim(), handicapB: handicapB.trim() });
       }
       setEditing(false);
     } catch (err) {
@@ -2310,6 +2322,11 @@ function MatchRow({ match: m, data, canManage, canAddMedia, canDeleteMedia, onEd
           <input type="number" min="0" placeholder="Chưa có" style={inputStyle} value={setsB ?? ""} onChange={(e) => setSetsB(e.target.value)} />
         </div>
         <div style={{ fontSize: 11.5, color: C.muted }}>Để trống cả 2 ô nếu trận vẫn đang "Sắp diễn ra", chưa có kết quả.</div>
+        <HandicapFields
+          tournamentType={handicapTournamentType} mode={isDoubles ? "doi" : "don"} pA={pA} pB={pB}
+          handicapA={handicapA} handicapB={handicapB} setHandicapA={setHandicapA} setHandicapB={setHandicapB}
+          rules={data.handicapRules} defaultAuto={false}
+        />
         {showDate && <input type="date" style={inputStyle} value={date} onChange={(e) => setDate(e.target.value)} />}
         {error && <div style={{ color: C.bad, fontSize: 13 }}>{error}</div>}
         <div className="flex gap-2">
@@ -2965,7 +2982,7 @@ function groupStandings(group, matches, players) {
 
 /* ---------- Thẻ 1 bảng đấu (giao diện dạng lưới, giống mẫu "Bảng A") ---------- */
 function GroupCard({
-  group, tournamentGroups, matches, players, canManage, onUpdate, onDelete, canEditMatches, canAddMedia, canDeleteMedia, onEditMatch, onDeleteMatch,
+  group, tournamentGroups, matches, players, tournaments, handicapRules, canManage, onUpdate, onDelete, canEditMatches, canAddMedia, canDeleteMedia, onEditMatch, onDeleteMatch,
   canPrintRecord, onPrintGroupRecord, onScheduleGroup,
 }) {
   const [editing, setEditing] = useState(false);
@@ -2982,7 +2999,7 @@ function GroupCard({
   const groupMatches = matches
     .filter((m) => m.group === group.id)
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id - b.id));
-  const matchData = useMemo(() => ({ players }), [players]);
+  const matchData = useMemo(() => ({ players, tournaments, handicapRules }), [players, tournaments, handicapRules]);
 
   // Bảng đã có lịch vòng bảng (bất kể trạng thái) — đổi danh sách VĐV lúc này sẽ làm vị trí xếp
   // trận không còn đúng nữa, nên cảnh báo trước khi cho sửa (xem GroupViewSet.partial_update ở backend,
@@ -3412,6 +3429,7 @@ function GroupsPanel({
           {groups.map((g) => (
             <GroupCard
               key={g.id} group={g} tournamentGroups={groups} matches={tMatches} players={data.players}
+              tournaments={data.tournaments} handicapRules={data.handicapRules}
               canManage={canManageGroups} onUpdate={onUpdateGroup} onDelete={onDeleteGroup}
               canEditMatches={canEditMatches} canAddMedia={canAddMedia} canDeleteMedia={canDeleteMedia} onEditMatch={onEditMatch} onDeleteMatch={onDeleteMatch}
               canPrintRecord={canPrintRecord} onPrintGroupRecord={onPrintGroupRecord} onScheduleGroup={onScheduleGroup}

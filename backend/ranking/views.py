@@ -558,6 +558,7 @@ class MatchViewSet(viewsets.ModelViewSet):
                 player_a=d["player_a"], player_b=d["player_b"],
                 player_a2=d.get("player_a2"), player_b2=d.get("player_b2"),
                 sets_a=d.get("sets_a"), sets_b=d.get("sets_b"), date=d.get("date"),
+                handicap_a=d.get("handicap_a", ""), handicap_b=d.get("handicap_b", ""),
             )
         except ValueError as e:
             raise ValidationError(str(e))

@@ -278,7 +278,7 @@ def delete_player(player):
     player.delete()
 
 
-def edit_match(match, *, player_a, player_b, player_a2=None, player_b2=None, sets_a=None, sets_b=None, date=None):
+def edit_match(match, *, player_a, player_b, player_a2=None, player_b2=None, sets_a=None, sets_b=None, date=None, handicap_a=None, handicap_b=None):
     """Sửa lại 1 trận đã có: hoàn tác ảnh hưởng cũ (nếu đã tính điểm), tính lại theo thông tin mới.
     Nếu chưa nhập tỷ số (sets_a/sets_b rỗng): trận vẫn ở trạng thái "Sắp diễn ra", không tính điểm.
     Nếu nhập tỷ số (lần đầu hoặc sửa lại): tính điểm và chuyển trạng thái "Đã kết thúc"."""
@@ -312,6 +312,12 @@ def edit_match(match, *, player_a, player_b, player_a2=None, player_b2=None, set
     match.player_b2 = player_b2 if is_doubles else None
     if date:
         match.date = date
+    # handicap_a/b chỉ mang tính ghi chú hiển thị (không ảnh hưởng cách tính điểm — xem compute_match_delta),
+    # nên sửa ở đây luôn được phép bất kể trận đã tính điểm hay chưa.
+    if handicap_a is not None:
+        match.handicap_a = handicap_a
+    if handicap_b is not None:
+        match.handicap_b = handicap_b
 
     if not entering_score:
         # Vẫn chưa có tỷ số: giữ ở trạng thái Sắp diễn ra
