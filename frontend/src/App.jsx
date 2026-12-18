@@ -6127,6 +6127,7 @@ function UsersTab({ players, onCreateUser, onUpdateRole, onResetPassword, onDele
   const [roles, setRoles] = useState(null);
   const [loadErr, setLoadErr] = useState("");
   const [showAdd, setShowAdd] = useState(false);
+  const [query, setQuery] = useState("");
 
   async function load() {
     try {
@@ -6173,6 +6174,14 @@ function UsersTab({ players, onCreateUser, onUpdateRole, onResetPassword, onDele
     }
   }
 
+  // Tìm gần đúng (không phân biệt hoa/thường, không phân biệt dấu) theo tên đăng nhập HOẶC tên VĐV
+  // đang gắn với tài khoản — khớp 1 trong 2 là hiện ra, không tìm theo email.
+  const filteredUsers = useMemo(() => {
+    const q = normalizeVN(query.trim());
+    if (!q) return users || [];
+    return (users || []).filter((u) => normalizeVN(`${u.username} ${u.player_name || ""}`).includes(q));
+  }, [users, query]);
+
   return (
     <div className="flex flex-col gap-4">
       {canManageRoles && (
@@ -6186,8 +6195,11 @@ function UsersTab({ players, onCreateUser, onUpdateRole, onResetPassword, onDele
         <RolesPanel onRolesChanged={load} />
       ) : (
         <>
-          <div>
+          <div className="flex items-center gap-2" style={{ flexWrap: "wrap" }}>
             <button style={btnPrimary} onClick={() => setShowAdd(true)}>+ Thêm user</button>
+            <div style={{ flex: "1 1 240px", maxWidth: 360 }}>
+              <SearchBox value={query} onChange={setQuery} placeholder="Tìm theo tên đăng nhập hoặc tên VĐV…" />
+            </div>
           </div>
 
           {showAdd && (
@@ -6204,10 +6216,12 @@ function UsersTab({ players, onCreateUser, onUpdateRole, onResetPassword, onDele
 
           {users === null ? null : users.length === 0 ? (
             <EmptyState text="Chưa có user nào." />
+          ) : filteredUsers.length === 0 ? (
+            <EmptyState text="Không tìm thấy user nào khớp." />
           ) : (
             <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14 }}>
-              {users.map((u, i) => (
-                <div key={u.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px", borderBottom: i < users.length - 1 ? `1px solid ${C.line}` : "none", flexWrap: "wrap", gap: 8 }}>
+              {filteredUsers.map((u, i) => (
+                <div key={u.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px", borderBottom: i < filteredUsers.length - 1 ? `1px solid ${C.line}` : "none", flexWrap: "wrap", gap: 8 }}>
                   <div>
                     <div style={{ fontWeight: 700 }}>{u.username}</div>
                     {u.player_name && <div style={{ fontSize: 12, color: C.muted }}>Gắn với VĐV: {u.player_name}</div>}
