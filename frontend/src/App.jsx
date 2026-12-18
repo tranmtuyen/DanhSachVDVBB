@@ -1073,9 +1073,14 @@ export default function App() {
           .tt-bracket { flex-direction: column; overflow-x: visible; gap: 18px; }
           .tt-bracket-col { min-width: 0; }
         }
+        /* .tt-match-right (cột "Sửa/Xóa" + điểm +/-) không bao giờ bị co lại, và tự đẩy sang phải +
+           tự xuống dòng riêng (nhờ .tt-match-row ở trên đã bật flex-wrap) khi khung chứa không đủ
+           rộng để vừa chung 1 hàng với tên VĐV — tránh bị đè chồng lên tên/điểm chấp (xem comment ở
+           .tt-match-row trong JSX của MatchRow). */
+        .tt-match-right { margin-left: auto; flex-shrink: 0; }
         @media (max-width: 480px) {
           .tt-match-row { flex-direction: column; align-items: stretch !important; gap: 6px !important; }
-          .tt-match-right { width: 100%; justify-content: space-between !important; }
+          .tt-match-right { width: 100%; justify-content: space-between !important; margin-left: 0; }
           .tt-teams-grid { grid-template-columns: 1fr !important; row-gap: 3px !important; }
           .tt-teams-grid > div { grid-column: 1 !important; grid-row: auto !important; text-align: center !important; }
           .tt-tg-1 { order: 1; }
@@ -1093,7 +1098,7 @@ export default function App() {
         .tt-matchlist { container-type: inline-size; }
         @container (max-width: 480px) {
           .tt-match-row { flex-direction: column; align-items: stretch !important; gap: 6px !important; }
-          .tt-match-right { width: 100%; justify-content: space-between !important; }
+          .tt-match-right { width: 100%; justify-content: space-between !important; margin-left: 0; }
           .tt-teams-grid { grid-template-columns: 1fr !important; row-gap: 3px !important; }
           .tt-teams-grid > div { grid-column: 1 !important; grid-row: auto !important; text-align: center !important; }
           .tt-tg-1 { order: 1; }
@@ -2338,8 +2343,12 @@ function MatchRow({ match: m, data, canManage, canAddMedia, canDeleteMedia, onEd
   }
 
   return (
-    <div className="tt-match-row" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 0", fontSize: 13.5, borderBottom: `1px solid ${C.line}`, gap: 12 }}>
-      <div style={{ flex: 1, minWidth: 0 }}>
+    <div className="tt-match-row" style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", padding: "8px 0", fontSize: 13.5, borderBottom: `1px solid ${C.line}`, gap: "6px 12px" }}>
+      {/* flex: 1 1 340px (KHÔNG minWidth:0): để khối tên VĐV/điểm chấp được phép tự XUỐNG DÒNG
+         (wrap) xuống dưới nút Sửa/Xóa khi khung chứa không đủ rộng, thay vì bị ép co nhỏ lại rồi
+         đè chồng lên nút Sửa/Xóa — đây là nguyên nhân gây lỗi che nút ở các độ rộng "lỡ cỡ" (không đủ
+         hẹp để kích hoạt layout mobile @container ở dưới, cũng không đủ rộng để vừa 1 hàng). */}
+      <div style={{ flex: "1 1 340px" }}>
         <div className="flex items-center gap-2" style={{ width: "100%" }}>
           {stageBadge && (
             <span style={{ fontSize: 10.5, fontWeight: 700, color: "#fff", background: stageBadge.color || C.ink, borderRadius: 999, padding: "1px 9px", whiteSpace: "nowrap" }}>
