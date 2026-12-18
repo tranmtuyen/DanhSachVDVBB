@@ -68,15 +68,17 @@ function findHandicapSuggestion(rules, diff) {
 }
 
 /* ---------- Khối nhập điểm chấp dùng chung cho 3 form nhập trận (FriendlyMatchEntryForm/TournamentMatchForm/
-   SlotFillModal): khi giải "Có chấp điểm" (hoặc Giao hữu) và thể thức Đánh đơn, hiện check "Điểm chấp
-   đề xuất" — tick vào thì tự tính chênh lệch rating 2 bên, tra quy tắc để điền sẵn (bên yếu hơn được
-   chấp), khóa không cho tự sửa; bỏ check thì quay lại tự nhập như cũ.
+   SlotFillModal): khi giải "Có chấp điểm" (hoặc Giao hữu), hiện check "Điểm chấp đề xuất" — tick vào
+   thì tự tính chênh lệch rating 2 bên (đánh đôi: lấy rating của VĐV 1 mỗi đội làm đại diện, vì đánh đôi
+   không tính Elo nên chỉ mang tính tham khảo), tra quy tắc để điền sẵn (bên yếu hơn được chấp), khóa
+   không cho tự sửa; bỏ check thì tự nhập tay như cũ — đánh đôi vẫn chấp điểm được bình thường, chỉ
+   không tính điểm Elo (xem services.record_match), không liên quan tới việc có chấp điểm hay không.
    defaultAuto: TRẬN MỚI (chưa có dữ liệu đã lưu) thì mặc định TỰ ĐỘNG CHECK sẵn khi giải có chấp điểm
    (đỡ phải tick tay mỗi lần) — còn SỬA một trận đã lưu sẵn (SlotFillModal với slot đã có trận) thì vẫn
    để mặc định KHÔNG check, tránh tự ý ghi đè điểm chấp đã lưu trước đó bằng điểm chấp tính lại theo
    rating hiện tại (có thể đã đổi khác lúc trận được nhập). */
 function HandicapFields({ tournamentType, mode, pA, pB, handicapA, handicapB, setHandicapA, setHandicapB, rules, defaultAuto = true }) {
-  const canSuggest = (tournamentType === "co_chap" || tournamentType === "giao_huu") && mode !== "doi";
+  const canSuggest = tournamentType === "co_chap" || tournamentType === "giao_huu";
   const [useSuggestion, setUseSuggestion] = useState(() => canSuggest && defaultAuto);
 
   useEffect(() => {
