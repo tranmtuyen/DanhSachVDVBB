@@ -1080,6 +1080,10 @@ export default function App() {
         .tt-match-right { margin-left: auto; flex-shrink: 0; }
         @media (max-width: 480px) {
           .tt-match-row { flex-direction: column; align-items: stretch !important; gap: 6px !important; }
+          /* flex-basis:340px ở trên là cho TRỤC NGANG (desktop, hàng ngang) — khi đổi sang
+             flex-direction:column, trục chính thành TRỤC DỌC nên flex-basis sẽ bị hiểu thành CHIỀU
+             CAO 340px (gây khoảng trắng rất to) nếu không reset lại về auto ở đây. */
+          .tt-match-left { flex-basis: auto !important; }
           .tt-match-right { width: 100%; justify-content: space-between !important; margin-left: 0; }
           .tt-teams-grid { grid-template-columns: 1fr !important; row-gap: 3px !important; }
           .tt-teams-grid > div { grid-column: 1 !important; grid-row: auto !important; text-align: center !important; }
@@ -1098,6 +1102,7 @@ export default function App() {
         .tt-matchlist { container-type: inline-size; }
         @container (max-width: 480px) {
           .tt-match-row { flex-direction: column; align-items: stretch !important; gap: 6px !important; }
+          .tt-match-left { flex-basis: auto !important; }
           .tt-match-right { width: 100%; justify-content: space-between !important; margin-left: 0; }
           .tt-teams-grid { grid-template-columns: 1fr !important; row-gap: 3px !important; }
           .tt-teams-grid > div { grid-column: 1 !important; grid-row: auto !important; text-align: center !important; }
@@ -2348,7 +2353,7 @@ function MatchRow({ match: m, data, canManage, canAddMedia, canDeleteMedia, onEd
          (wrap) xuống dưới nút Sửa/Xóa khi khung chứa không đủ rộng, thay vì bị ép co nhỏ lại rồi
          đè chồng lên nút Sửa/Xóa — đây là nguyên nhân gây lỗi che nút ở các độ rộng "lỡ cỡ" (không đủ
          hẹp để kích hoạt layout mobile @container ở dưới, cũng không đủ rộng để vừa 1 hàng). */}
-      <div style={{ flex: "1 1 340px" }}>
+      <div className="tt-match-left" style={{ flex: "1 1 340px" }}>
         <div className="flex items-center gap-2" style={{ width: "100%" }}>
           {stageBadge && (
             <span style={{ fontSize: 10.5, fontWeight: 700, color: "#fff", background: stageBadge.color || C.ink, borderRadius: 999, padding: "1px 9px", whiteSpace: "nowrap" }}>
