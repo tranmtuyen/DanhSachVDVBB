@@ -370,7 +370,6 @@ function TypeTag({ type }) {
 function Avatar({ player, size = 32 }) {
   const url = photoUrl(player);
   const hang = player?.hang || "H";
-  const initials = (player?.name || "?").trim().split(/\s+/).slice(-1)[0]?.[0]?.toUpperCase() || "?";
   if (url) {
     return (
       <img
@@ -380,18 +379,20 @@ function Avatar({ player, size = 32 }) {
       />
     );
   }
+  return <DefaultAvatarIcon size={size} />;
+}
+/* Ảnh đại diện mặc định dùng chung cho VĐV chưa có ảnh — hình người trung tính,
+   không phụ thuộc hạng thi đấu hay tên VĐV (đã trao đổi và xác nhận với người dùng). */
+function DefaultAvatarIcon({ size = 32 }) {
   return (
-    <div
-      style={{
-        width: size, height: size, borderRadius: "50%", flexShrink: 0,
-        background: HANG_COLOR[hang] + "1A", color: HANG_COLOR[hang],
-        display: "flex", alignItems: "center", justifyContent: "center",
-        fontSize: size * 0.4, fontWeight: 700, fontFamily: FONT_DISPLAY,
-        border: `1.5px solid ${HANG_COLOR[hang]}40`,
-      }}
+    <svg
+      width={size} height={size} viewBox="0 0 64 64" aria-hidden="true"
+      style={{ borderRadius: "50%", flexShrink: 0, border: `1.5px solid ${C.line}` }}
     >
-      {initials}
-    </div>
+      <circle cx="32" cy="32" r="32" fill="#E9EAF2" />
+      <circle cx="32" cy="22" r="8" fill="#9AA1B3" />
+      <path d="M17,50 A15,13 0 0 1 47,50 Z" fill="#9AA1B3" />
+    </svg>
   );
 }
 function Field({ label, children }) {
